@@ -10,7 +10,6 @@ import {
   EyeOff,
   FileText,
   Flame,
-  Heart,
   HelpCircle,
   Inbox,
   KeyRound,
@@ -60,7 +59,6 @@ interface SettingsViewProps {
   messageRequests: MessageRequestItem[];
   onClose: () => void;
   onUpdateAlias: (newAlias: string) => Promise<void>;
-  onOpenTipModal: () => void;
   onNavigateLegal: (doc: 'privacy' | 'terms' | 'safety') => void;
   onAcceptRequest: (requestId: string) => void;
   onDeclineRequest: (requestId: string) => void;
@@ -102,7 +100,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   messageRequests,
   onClose,
   onUpdateAlias,
-  onOpenTipModal,
   onNavigateLegal,
   onAcceptRequest,
   onDeclineRequest,
@@ -437,22 +434,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
 
-              {/* Card 2: Donate & Session Path / Connection */}
+              {/* Card 2: Session Path / Connection */}
               <div className="rounded-2xl bg-[var(--ql-card)] p-1.5 space-y-0.5">
-                <button
-                  type="button"
-                  onClick={onOpenTipModal}
-                  className="w-full min-h-[52px] px-3.5 py-3 rounded-xl border-none outline-none hover:bg-[var(--ql-surface)] flex items-center justify-between gap-3 transition-colors cursor-pointer"
-                >
-                  <span className="flex items-center gap-3.5">
-                    <Heart className="w-[18px] h-[18px] text-[var(--ql-accent)] shrink-0" />
-                    <span className="text-[15px] font-medium text-[var(--ql-text)]">
-                      Donate
-                    </span>
-                  </span>
-                  <span className="text-xs text-[var(--ql-muted)]">$3 Indie Tip · Optional</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => setShowConnectionDetails((v) => !v)}

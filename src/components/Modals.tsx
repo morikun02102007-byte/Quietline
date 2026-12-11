@@ -6,7 +6,6 @@ import {
   Flame,
   Globe,
   Hash,
-  Heart,
   Link2,
   Lock,
   MessageSquarePlus,
@@ -962,84 +961,7 @@ export const SafetyHashModal: React.FC<SafetyHashModalProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* 8. Indie Project $3 Tip Modal                                              */
-/* -------------------------------------------------------------------------- */
-interface TipModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
-
-export const TipModal: React.FC<TipModalProps> = ({ isOpen, onClose }) => {
-  const [tipped, setTipped] = useState(false);
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-3xl border-none outline-none bg-[var(--ql-elevated)] p-6 space-y-4 text-[var(--ql-text)]">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div style={{ backgroundColor: 'var(--ql-accent-soft)', color: 'var(--ql-accent)' }}
-              className="w-10 h-10 rounded-full flex items-center justify-center shrink-0">
-              <Heart className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold">Support this Indie Project</h2>
-              <p className="text-xs text-[var(--ql-muted)]">Early Access · 100% Free for everyone</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setTipped(false);
-              onClose();
-            }}
-            aria-label="Close modal"
-            className="w-9 h-9 rounded-full border-none outline-none hover:bg-[var(--ql-surface)] text-[var(--ql-muted)] hover:text-[var(--ql-text)] flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <p className="text-sm text-[var(--ql-muted)] leading-relaxed">
-          All features—direct chats, encrypted groups, communities, disappearing timers, and
-          anonymous voice calls—are unlocked free with zero ads and zero AI tracking.
-        </p>
-
-        {tipped ? (
-          <div className="p-4 rounded-2xl bg-[var(--ql-surface)] text-xs space-y-1">
-            <p className="font-semibold text-[var(--ql-text)]">Thank you for supporting Quietline!</p>
-            <p className="text-[var(--ql-muted)]">
-              Zero payment records or identity profiles are stored—early access stays 100% free.
-            </p>
-          </div>
-        ) : (
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[40px] px-4 rounded-full border-none outline-none bg-[var(--ql-surface)] hover:bg-[var(--ql-surface-hover)] text-xs font-medium cursor-pointer"
-            >
-              Later
-            </button>
-            <button
-              type="button"
-              onClick={() => setTipped(true)}
-              style={{ backgroundImage: 'var(--ql-accent-gradient)' }}
-              className="min-h-[40px] px-5 rounded-full border-none outline-none hover:brightness-110 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Heart className="w-3.5 h-3.5" />
-              <span>Send $3 Tip</span>
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* 9. Wipe All Data Confirmation Modal                                        */
+/* 8. Wipe All Data Confirmation Modal                                        */
 /* -------------------------------------------------------------------------- */
 interface WipeConfirmModalProps {
   isOpen: boolean;

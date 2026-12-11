@@ -13,7 +13,6 @@ import {
   NewMessageModal,
   ReportModal,
   SafetyHashModal,
-  TipModal,
 } from './components/Modals';
 import { SettingsView } from './components/SettingsView';
 import { UnifiedFeed } from './components/UnifiedFeed';
@@ -144,7 +143,6 @@ export default function App() {
     open: false,
     mode: 'danger',
   });
-  const [showTipModal, setShowTipModal] = useState(false);
   const [showSettings, setShowSettings] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.location.pathname === '/settings';
@@ -1668,7 +1666,6 @@ export default function App() {
           messageRequests={messageRequests}
           onClose={handleCloseSettings}
           onUpdateAlias={handleUpdateAliasFromSettings}
-          onOpenTipModal={() => setShowTipModal(true)}
           onNavigateLegal={handleNavigateLegal}
           onAcceptRequest={handleAcceptRequest}
           onDeclineRequest={handleDeclineRequest}
@@ -1779,8 +1776,6 @@ export default function App() {
         onClose={() => setSafetyModalConvId(null)}
         onToggleVerified={handleToggleVerified}
       />
-
-      <TipModal isOpen={showTipModal} onClose={() => setShowTipModal(false)} />
     </div>
   );
 }

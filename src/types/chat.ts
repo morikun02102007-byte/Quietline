@@ -4,13 +4,51 @@ export type ConversationKind = 'direct' | 'group' | 'community';
 
 export type MoodTag = '#JustTalk' | '#Vent' | '#NightOwl' | '#QuietCompany';
 
-export interface Attachment {
-  id: string;
-  kind: 'image' | 'file';
-  name: string;
-  sizeLabel: string;
-  url: string;
-  isWiped?: boolean;
+export type ReportReason =
+  | 'sexual_harassment'
+  | 'threat'
+  | 'hate'
+  | 'scam'
+  | 'self_harm';
+
+export type ReportMode = 'metadata' | 'capsule';
+
+export interface SafetyReportReceipt {
+  ok: boolean;
+  reportId: string;
+  mode: ReportMode;
+  outcome: 'blocked' | 'rate-limited' | 'escalated' | 'logged';
+  metadataExpiresAt: number;
+  capsuleCreated: boolean;
+  capsuleExpiresAt: number | null;
+  capsuleMessageCount: number;
+}
+
+export interface RetentionPolicyRow {
+  plane: string;
+  dataType: string;
+  retention: string;
+  purpose: string;
+}
+
+export interface TransparencyReport {
+  generatedAt: number;
+  lastPurgeAt: number;
+  activeSafetyTokens: number;
+  activeTemporaryBans: number;
+  rateLimitsTriggered: number;
+  temporaryBansIssued: number;
+  activeMetadataReports: number;
+  totalMetadataReports: number;
+  activeEncryptedCapsules: number;
+  totalEncryptedCapsules: number;
+  retentionPolicy: RetentionPolicyRow[];
+}
+
+export interface CrisisDetectionResult {
+  crisisRisk: boolean;
+  scamHint: string | null;
+  piiHint: string | null;
 }
 
 export interface MessageReaction {
@@ -26,7 +64,6 @@ export interface Message {
   text: string;
   createdAt: number;
   expiresAt: number | null;
-  attachment?: Attachment;
   reactions: MessageReaction[];
 }
 

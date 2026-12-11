@@ -117,9 +117,7 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                       {conv.isTyping
                         ? 'typing...'
                         : lastMsg
-                        ? lastMsg.attachment && !lastMsg.text
-                          ? `[Ephemeral ${lastMsg.attachment.kind}]`
-                          : lastMsg.text
+                        ? lastMsg.text
                         : 'No messages yet'}
                     </p>
 

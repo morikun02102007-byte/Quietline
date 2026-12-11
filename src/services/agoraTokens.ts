@@ -16,7 +16,10 @@ export async function fetchAgoraTokens(
   const safeChannel = channelName.replace(/[^a-zA-Z0-9_\-:]/g, '').slice(0, 60) || 'ql-lobby';
   const res = await fetch('/api/agora/token', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Quietline',
+    },
     body: JSON.stringify({
       channelName: safeChannel,
       uid,
@@ -25,7 +28,8 @@ export async function fetchAgoraTokens(
   });
 
   if (!res.ok) {
-    throw new Error(`Failed to fetch Agora token (${res.status})`);
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || `Failed to fetch Agora token (${res.status})`);
   }
 
   return (await res.json()) as AgoraTokenResponse;

@@ -1,16 +1,21 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Clock,
   Cpu,
   Database,
   Flame,
+  HeartHandshake,
+  Layers,
   Lock,
   ShieldCheck,
   UserX,
   Users,
 } from 'lucide-react';
+import { fetchTransparencyReport } from '../services/safetyService';
+import type { TransparencyReport } from '../types/chat';
 
 export type LegalDocType = 'privacy' | 'terms' | 'safety';
 
@@ -18,15 +23,31 @@ interface LegalViewProps {
   docType: LegalDocType;
   onBack: () => void;
   onSwitchDoc?: (doc: LegalDocType) => void;
+  onOpenCrisisSupport?: () => void;
 }
 
 export const LegalView: React.FC<LegalViewProps> = ({
   docType,
   onBack,
   onSwitchDoc,
+  onOpenCrisisSupport,
 }) => {
+  const [transparency, setTransparency] = useState<TransparencyReport | null>(null);
+
   useEffect(() => {
     window.scrollTo(0, 0);
+  }, [docType]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchTransparencyReport().then((data) => {
+      if (active && data) {
+        setTransparency(data);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [docType]);
 
   const meta: Record<
@@ -39,22 +60,55 @@ export const LegalView: React.FC<LegalViewProps> = ({
   > = {
     privacy: {
       headerTitle: 'Privacy Policy',
-      heroSubtitle: 'The Zero-Trace Promise',
+      heroSubtitle: 'Anonymous to peers · Minimal to the system · Temporary by default',
       badge: 'Updated: December 2026',
     },
     terms: {
       headerTitle: 'Terms of Service',
-      heroSubtitle: 'Simple, human-readable rules for zero-trace sessions',
+      heroSubtitle: '18+ eligibility, text-first MVP rules, and temporary enforcement',
       badge: 'Updated: December 2026',
     },
     safety: {
-      headerTitle: 'Safety Guidelines',
-      heroSubtitle: 'Human-Only Community & Self-Moderation',
+      headerTitle: 'Safety & Transparency',
+      heroSubtitle: 'Safety-aware by design · Three separated data planes',
       badge: 'Updated: December 2026',
     },
   };
 
   const current = meta[docType];
+
+  const retentionRows = transparency?.retentionPolicy ?? [
+    {
+      plane: 'Conversation Plane',
+      dataType: 'Chat plaintext, temporary alias & voice audio',
+      retention: '0s after session closes',
+      purpose: 'Real-time human messaging only',
+    },
+    {
+      plane: 'Safety Plane',
+      dataType: 'Rotating HMAC safety token & rate counters',
+      retention: '1h to 72h max (auto-purge)',
+      purpose: 'Spam & harassment rate-limiting without persistent ID',
+    },
+    {
+      plane: 'Safety Plane',
+      dataType: 'Metadata-only abuse report record',
+      retention: '24h to 72h max',
+      purpose: 'Abuse category tracking without message content',
+    },
+    {
+      plane: 'Safety Plane (Opt-in)',
+      dataType: 'AES-256-GCM encrypted evidence capsule (max 10 msgs)',
+      retention: '7 days strict TTL',
+      purpose: 'Trust & Safety review only when user opts in',
+    },
+    {
+      plane: 'Crisis Plane',
+      dataType: 'On-device risk check & external hotline links',
+      retention: 'Client memory only (0s server)',
+      purpose: 'Opt-in human safety support; never sent to server logs',
+    },
+  ];
 
   return (
     <div className="h-screen w-full bg-[#000000] text-[#FFFFFF] flex flex-col overflow-hidden">
@@ -86,7 +140,6 @@ export const LegalView: React.FC<LegalViewProps> = ({
       {/* Generous Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 pb-24">
         <div className="max-w-2xl mx-auto space-y-8">
-          {/* Intro Subtitle + Doc Switcher Pills */}
           <div className="text-center space-y-4 pt-2">
             <p className="text-sm text-[#8E8E93]">{current.heroSubtitle}</p>
 
@@ -123,52 +176,56 @@ export const LegalView: React.FC<LegalViewProps> = ({
             <div className="space-y-5 text-sm text-[#8E8E93] leading-relaxed">
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <Database className="w-4 h-4 text-[#EC4899] shrink-0" />
-                  <h2>Zero-Database &amp; Ephemeral Architecture</h2>
+                  <Layers className="w-4 h-4 text-[#EC4899] shrink-0" />
+                  <h2>Zero Trace Between Sessions (Honest Architecture)</h2>
                 </div>
                 <p>
-                  Quietline has no central message database—we do not run Supabase, SQL, or cloud
-                  tables to archive your conversations. Messages and anonymous voice streams are
-                  routed in real time via Agora channels and live temporarily in your local browser
-                  memory only until your disappearing timer expires or you click{' '}
-                  <span className="text-[#FFFFFF] font-medium">Wipe All Data</span>.
+                  Quietline promises{' '}
+                  <span className="text-[#FFFFFF] font-medium">
+                    zero trace between sessions and zero long-term behavioral profiles
+                  </span>
+                  . Rather than claiming nothing ever exists anywhere, minimal short-lived safety
+                  tokens exist briefly to stop spam, abuse, or ban evasion—strictly isolated from
+                  your conversation content.
                 </p>
               </div>
 
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <UserX className="w-4 h-4 text-[#D946EF] shrink-0" />
-                  <h2>Zero Identity Collection</h2>
+                  <Database className="w-4 h-4 text-[#D946EF] shrink-0" />
+                  <h2>Three Separate Data Planes</h2>
                 </div>
-                <p>
-                  Authentication uses Clerk solely to generate ephemeral, anonymous session tokens
-                  so your browser can join live channels. We never ask for, collect, or store phone
-                  numbers, email addresses, real names, or government IDs. Your temporary alias and
-                  geometric avatar exist only for the life of your current session.
-                </p>
+                <div className="space-y-2.5 text-xs">
+                  <div className="p-3.5 rounded-2xl bg-[#14141A]">
+                    <p className="text-[#FFFFFF] font-semibold">1. Conversation Plane</p>
+                    <p className="mt-1">
+                      Chat text, temporary alias, and live audio reside in browser memory and real-time Agora channels only during your active session. Zero central message archive.
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A]">
+                    <p className="text-[#FFFFFF] font-semibold">2. Safety Plane</p>
+                    <p className="mt-1">
+                      Rotating HMAC safety cookie (no real name, email, phone, or persistent fingerprint), sliding-window rate limits, temporary cooldowns (1h–72h), metadata-only reports (24h–72h TTL), and opt-in AES-256-GCM evidence capsules (7-day strict TTL).
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A]">
+                    <p className="text-[#FFFFFF] font-semibold">3. Crisis Plane</p>
+                    <p className="mt-1">
+                      Runs strictly on your device to offer opt-in hotline links or grounding. Never writes to server logs, never tracks GPS, and never notifies peers.
+                    </p>
+                  </div>
+                </div>
               </div>
 
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <Cpu className="w-4 h-4 text-[#EC4899] shrink-0" />
-                  <h2>100% Human-Only (Zero AI)</h2>
+                  <UserX className="w-4 h-4 text-[#EC4899] shrink-0" />
+                  <h2>Zero Identity Collection &amp; Zero AI Training</h2>
                 </div>
                 <p>
-                  Quietline runs zero AI bots, zero automated matching profiles, and zero machine
-                  learning pipelines. No AI models ever scan, read, summarize, or train on your
-                  messages or voice calls.
-                </p>
-              </div>
-
-              <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
-                <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <Flame className="w-4 h-4 text-[#D946EF] shrink-0" />
-                  <h2>Instant One-Click Wipe</h2>
-                </div>
-                <p>
-                  Clicking <span className="text-[#FFFFFF] font-medium">Wipe All Data</span>{' '}
-                  clears all local chats, media previews, and channel subscriptions from browser
-                  memory and closes your ephemeral Clerk session immediately.
+                  We never ask for phone numbers, emails, real names, or government IDs. Clerk
+                  issues ephemeral anonymous tokens for live channels, and no AI model ever reads,
+                  profiles, or trains on your conversations.
                 </p>
               </div>
             </div>
@@ -179,37 +236,39 @@ export const LegalView: React.FC<LegalViewProps> = ({
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
                   <ShieldCheck className="w-4 h-4 text-[#D946EF] shrink-0" />
-                  <h2>18+ Eligibility &amp; Acceptable Use</h2>
+                  <h2>18+ Eligibility &amp; Text-First MVP</h2>
                 </div>
                 <p>
-                  You must be at least 18 years old to use Quietline. By opening a session, you
-                  agree not to use the platform for illegal content, harassment, threats, doxxing,
-                  spam, or self-harm promotion.
+                  You must be 18 or older to enter Quietline. To prevent doxxing, extortion, and
+                  non-consensual media abuse at MVP stage, Quietline disables image, video, and
+                  file uploads. Illegal content, harassment, threats, hate, scams, and self-harm
+                  promotion are strictly prohibited.
                 </p>
               </div>
 
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
                   <Clock className="w-4 h-4 text-[#EC4899] shrink-0" />
-                  <h2>Ephemeral Delivery &amp; No Backups</h2>
+                  <h2>Temporary Enforcement &amp; Wipe Separation</h2>
                 </div>
                 <p>
-                  Because Quietline has no central message database (no Supabase or SQL storage) and
-                  routes live traffic through Agora with zero server history, deleted, timed-out,
-                  or wiped messages cannot be recovered. Keep your private invite links secure and
-                  share them only with humans you trust.
+                  Clicking <span className="text-[#FFFFFF] font-medium">End &amp; Wipe</span> or{' '}
+                  <span className="text-[#FFFFFF] font-medium">Wipe All Data</span> immediately
+                  erases your Conversation Plane state and Clerk guest session. However, active
+                  Safety Plane rate limits or temporary bans (1h spam, 24h harassment, 72h severe)
+                  remain isolated until their short timer expires so abusive users cannot evade
+                  cooldowns by resetting their alias.
                 </p>
               </div>
 
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
                   <Flame className="w-4 h-4 text-[#D946EF] shrink-0" />
-                  <h2>Your Session Controls</h2>
+                  <h2>Non-Clinical Disclaimer</h2>
                 </div>
                 <p>
-                  You are free to leave any group, community, or 1-on-1 channel at any time.
-                  Because no AI scans conversations, you can instantly block, leave, or wipe any
-                  session with a single click.
+                  Quietline is an anonymous peer chat platform, not a healthcare provider, therapy
+                  service, or 988 emergency responder.
                 </p>
               </div>
             </div>
@@ -220,45 +279,127 @@ export const LegalView: React.FC<LegalViewProps> = ({
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
                   <Users className="w-4 h-4 text-[#EC4899] shrink-0" />
-                  <h2>100% Human-Only Community Standards</h2>
+                  <h2>Instant Block, Report &amp; Always-On End &amp; Wipe</h2>
                 </div>
                 <p>
-                  Quietline connects real humans across 1-on-1 chats, Mood Rooms, groups, and
-                  communities without algorithms or AI bots. All participants must be 18+. Illegal
-                  content, harassment, non-consensual sharing, hate, and self-harm promotion are
-                  strictly prohibited.
+                  Every conversation header puts <span className="text-[#FFFFFF] font-medium">End &amp; Wipe</span> and{' '}
+                  <span className="text-[#FFFFFF] font-medium">Report</span> directly in reach.
+                  Blocking immediately terminates the session on both sides. Reports default to{' '}
+                  <span className="text-[#FFFFFF] font-medium">metadata-only</span> (zero plaintext
+                  chat), with an explicit opt-in toggle to attach an AES-256-GCM encrypted capsule
+                  of up to 10 recent messages (auto-deleted after 7 days).
                 </p>
               </div>
 
               <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
                 <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <AlertTriangle className="w-4 h-4 text-[#D946EF] shrink-0" />
-                  <h2>Unmoderated by AI — Built for Instant User Control</h2>
+                  <Cpu className="w-4 h-4 text-[#D946EF] shrink-0" />
+                  <h2>On-Device Crisis &amp; Scam Protection</h2>
                 </div>
                 <p>
-                  Because we guarantee zero AI scanning and zero server message logs, conversations
-                  are not passively monitored by automated bots. Stay safe by never sharing real
-                  names, addresses, or financial details, and verify safety hashes in 1-on-1 chats.
+                  Quietline runs a lightweight, strictly on-device detector to spot self-harm distress
+                  or scam/PII exposure without sending chat text to servers or AI models. Automated
+                  checks never auto-ban or auto-dispatch police; you stay in full control.
                 </p>
+                {onOpenCrisisSupport && (
+                  <button
+                    type="button"
+                    onClick={onOpenCrisisSupport}
+                    className="mt-1 min-h-[38px] px-4 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <HeartHandshake className="w-3.5 h-3.5" />
+                    <span>Open Crisis Support Resources</span>
+                  </button>
+                )}
               </div>
 
-              <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-3">
-                <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
-                  <Lock className="w-4 h-4 text-[#EC4899] shrink-0" />
-                  <h2>Block, Leave, or Wipe in One Click</h2>
+              {/* Live Transparency Report Counters */}
+              <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
+                    <Activity className="w-4 h-4 text-[#EC4899] shrink-0" />
+                    <h2>Live Transparency Snapshot</h2>
+                  </div>
+                  <span className="text-[11px] text-[#8E8E93] tabular-nums">
+                    Auto-purge every 60s
+                  </span>
                 </div>
-                <p>
-                  If anyone crosses a boundary in a direct chat, Mood Room, or group, open the
-                  conversation menu to end and wipe that chat immediately, or click{' '}
-                  <span className="text-[#FFFFFF] font-medium">Wipe All Data</span> in your profile
-                  menu to reset your Clerk guest identity and exit cleanly.
-                </p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className="p-3.5 rounded-2xl bg-[#14141A] space-y-1">
+                    <p className="text-[11px] text-[#8E8E93]">Rate Limits Triggered</p>
+                    <p className="text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                      {transparency?.rateLimitsTriggered ?? 0}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A] space-y-1">
+                    <p className="text-[11px] text-[#8E8E93]">Temporary Cooldowns</p>
+                    <p className="text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                      {transparency?.activeTemporaryBans ?? 0}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A] space-y-1">
+                    <p className="text-[11px] text-[#8E8E93]">Metadata Reports</p>
+                    <p className="text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                      {transparency?.totalMetadataReports ?? 0}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A] space-y-1">
+                    <p className="text-[11px] text-[#8E8E93]">Encrypted Capsules (7d)</p>
+                    <p className="text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                      {transparency?.activeEncryptedCapsules ?? 0}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-[#14141A] space-y-1 col-span-2">
+                    <p className="text-[11px] text-[#8E8E93]">Active Rotating Safety Tokens</p>
+                    <p className="text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                      {transparency?.activeSafetyTokens ?? 0}
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
           )}
 
+          {/* Borderless Data Retention Table (shown across all 3 views for total clarity) */}
+          <div className="p-6 rounded-3xl bg-[#0E0E12] space-y-4">
+            <div className="flex items-center gap-2.5 text-[#FFFFFF] font-semibold text-[15px]">
+              <Lock className="w-4 h-4 text-[#D946EF] shrink-0" />
+              <h2>Data Retention Schedule</h2>
+            </div>
+
+            <div className="space-y-2">
+              {retentionRows.map((row, idx) => (
+                <div
+                  key={idx}
+                  className="p-3.5 rounded-2xl bg-[#14141A] grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-[#FFFFFF]">{row.plane}</p>
+                    <p className="text-[11px] text-[#8E8E93] mt-0.5">{row.dataType}</p>
+                  </div>
+                  <div className="flex items-center sm:justify-center">
+                    <span className="px-2.5 py-1 rounded-full bg-[#1C1C24] text-[11px] font-medium text-[#EC4899]">
+                      {row.retention}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#8E8E93] sm:text-right self-center">
+                    {row.purpose}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-[#0E0E12] flex items-start gap-2.5 text-xs text-[#8E8E93]">
+            <AlertTriangle className="w-4 h-4 text-[#EC4899] shrink-0 mt-0.5" />
+            <span>
+              Encrypted evidence capsules (when opted in) are strictly restricted to Trust &amp; Safety abuse review and are never used for ads, analytics, or AI training.
+            </span>
+          </div>
+
           <p className="pt-2 pb-10 text-center text-xs text-[#8E8E93]">
-            Quietline · 100% Human · Zero AI · Zero Trace
+            Quietline · Anonymous to peers · Minimal to the system · Temporary by default
           </p>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
+import { CrisisFlowModal, type CrisisModalMode } from './components/CrisisFlowModal';
 import { MinimalHeader } from './components/MinimalHeader';
 import {
   CreateCommunityModal,
@@ -8,6 +9,7 @@ import {
   InviteFriendsModal,
   MoodRoomModal,
   NewMessageModal,
+  ReportModal,
   SafetyHashModal,
   TipModal,
   WipeConfirmModal,
@@ -19,7 +21,6 @@ import { useAuthSession } from './context/AuthSessionContext';
 import {
   MOOD_ROOMS,
   createInitialConversations,
-  generateRandomAlias,
   generateSafetyBlocks,
   generateSafetyHash,
   getTimerDurationMs,
@@ -27,13 +28,15 @@ import {
 import { agoraRtcService } from './services/agoraRtc';
 import { agoraRtmService, type RtmPresenceSummary, type RtmWirePayload } from './services/agoraRtm';
 import { sanitizeChannelId } from './services/agoraTokens';
+import { checkSafetyRate, submitSafetyReport } from './services/safetyService';
 import type {
-  Attachment,
   Conversation,
   ConversationKind,
   DisappearTimer,
   Message,
   MoodTag,
+  ReportReason,
+  SafetyReportReceipt,
   VoiceCallState,
 } from './types/chat';
 
@@ -101,6 +104,11 @@ export default function App() {
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showMoodRoomModal, setShowMoodRoomModal] = useState(false);
   const [safetyModalConvId, setSafetyModalConvId] = useState<string | null>(null);
+  const [reportModalConvId, setReportModalConvId] = useState<string | null>(null);
+  const [crisisModal, setCrisisModal] = useState<{ open: boolean; mode: CrisisModalMode }>({
+    open: false,
+    mode: 'danger',
+  });
   const [showTipModal, setShowTipModal] = useState(false);
   const [showWipeModal, setShowWipeModal] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(() => {
@@ -387,6 +395,27 @@ export default function App() {
               };
             }
 
+            if (payload.type === 'block') {
+              if (activeConvIdRef.current === c.id) {
+                setActiveConversationId(null);
+              }
+              void agoraRtmService.unsubscribeChannel(ch);
+              return {
+                ...c,
+                isOnline: false,
+                messages: [
+                  {
+                    id: `sys-block-${receivedAt}`,
+                    sender: 'system',
+                    text: 'This session was ended and closed.',
+                    createdAt: receivedAt,
+                    expiresAt: null,
+                    reactions: [],
+                  },
+                ],
+              };
+            }
+
             if (payload.type === 'reaction') {
               return {
                 ...c,
@@ -430,7 +459,6 @@ export default function App() {
                 text: payload.text,
                 createdAt: payload.sentAt || receivedAt,
                 expiresAt: durationMs ? receivedAt + durationMs : null,
-                attachment: payload.attachment,
                 reactions: [],
               };
               const isOpen = activeConvIdRef.current === c.id;
@@ -510,8 +538,13 @@ export default function App() {
     [conversations, safetyModalConvId]
   );
 
-  const handleEnterSession = async (alias: string) => {
-    const created = await enterAsGuest(alias);
+  const reportModalConversation = useMemo(
+    () => conversations.find((c) => c.id === reportModalConvId) ?? null,
+    [conversations, reportModalConvId]
+  );
+
+  const handleEnterSession = async (alias: string, isAdultConfirmed: boolean) => {
+    const created = await enterAsGuest(alias, isAdultConfirmed);
     if (created) {
       setConversations(createInitialConversations());
       setActiveConversationId(null);
@@ -578,11 +611,7 @@ export default function App() {
     pendingTimeoutsRef.current.push(typingStart, replyDeliver);
   };
 
-  const handleSendMessage = (
-    conversationId: string,
-    text: string,
-    attachment?: Attachment
-  ) => {
+  const handleSendMessage = (conversationId: string, text: string) => {
     const sentAt = Date.now();
     const messageId = `msg-${sentAt}-${Math.random().toString(36).slice(2, 6)}`;
     const targetConv = conversations.find((c) => c.id === conversationId);
@@ -597,7 +626,6 @@ export default function App() {
           text,
           createdAt: sentAt,
           expiresAt: durationMs ? sentAt + durationMs : null,
-          attachment,
           reactions: [],
         };
         return {
@@ -616,7 +644,6 @@ export default function App() {
         senderAlias: session.alias,
         text,
         timer: targetConv.timer,
-        attachment,
         sentAt,
       });
     } else if (targetConv && !targetConv.isLiveChannel && targetConv.replyScript.length > 0) {
@@ -708,6 +735,38 @@ export default function App() {
           senderAlias: session.alias,
         });
         void agoraRtmService.unsubscribeChannel(ch);
+      }
+    }
+    setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+    if (activeConversationId === conversationId) {
+      setActiveConversationId(null);
+    }
+  };
+
+  const handleBlockBothSides = async (conversationId: string) => {
+    const target = conversations.find((c) => c.id === conversationId);
+    if (voiceCall.active && voiceCall.conversationId === conversationId) {
+      void agoraRtcService.leaveVoiceCall();
+      setVoiceCall({
+        active: false,
+        conversationId: null,
+        channelId: null,
+        peerAlias: '',
+        startedAt: 0,
+        isMuted: false,
+        isSpeaker: false,
+        status: 'preview',
+        remoteConnected: false,
+      });
+    }
+    if (target) {
+      const ch = sanitizeChannelId(target.channelId || target.id);
+      if (session && agoraRtmService.connected) {
+        await agoraRtmService.publish(ch, {
+          type: 'block',
+          senderAlias: session.alias,
+        });
+        await agoraRtmService.unsubscribeChannel(ch);
       }
     }
     setConversations((prev) => prev.filter((c) => c.id !== conversationId));
@@ -843,7 +902,11 @@ export default function App() {
     }
   };
 
-  const handleOpenInviteChannel = (channelId: string, timer: DisappearTimer) => {
+  const handleOpenInviteChannel = async (channelId: string, timer: DisappearTimer) => {
+    const rate = await checkSafetyRate('invite_create');
+    if (!rate.allowed) {
+      return;
+    }
     const safeChannel = sanitizeChannelId(channelId);
     void openOrJoinChannelConversation({
       channelId: safeChannel,
@@ -857,6 +920,10 @@ export default function App() {
   };
 
   const handleMatchMoodHuman = async (tag: MoodTag): Promise<void> => {
+    const rate = await checkSafetyRate('room_join');
+    if (!rate.allowed) {
+      throw new Error(rate.error);
+    }
     const slug = slugMoodTag(tag);
     const lobbyChannel = sanitizeChannelId(`ql-mood-${slug}`);
 
@@ -1112,21 +1179,22 @@ export default function App() {
     );
   };
 
-  const handleWipeAttachment = (conversationId: string, messageId: string) => {
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === conversationId
-          ? {
-              ...c,
-              messages: c.messages.map((m) =>
-                m.id === messageId && m.attachment
-                  ? { ...m, attachment: { ...m.attachment, isWiped: true } }
-                  : m
-              ),
-            }
-          : c
-      )
-    );
+  const handleSubmitSafetyReport = async (params: {
+    conversation: Conversation;
+    reason: ReportReason;
+    includeEvidence: boolean;
+    alsoBlock: boolean;
+  }): Promise<SafetyReportReceipt> => {
+    const receipt = await submitSafetyReport({
+      reason: params.reason,
+      includeEvidence: params.includeEvidence,
+      alsoBlocked: params.alsoBlock,
+      messages: params.conversation.messages,
+    });
+    if (params.alsoBlock) {
+      await handleBlockBothSides(params.conversation.id);
+    }
+    return receipt;
   };
 
   const handleWipeStay = () => {
@@ -1181,11 +1249,20 @@ export default function App() {
 
   if (legalDoc) {
     return (
-      <LegalView
-        docType={legalDoc}
-        onBack={handleCloseLegal}
-        onSwitchDoc={handleNavigateLegal}
-      />
+      <>
+        <LegalView
+          docType={legalDoc}
+          onBack={handleCloseLegal}
+          onSwitchDoc={handleNavigateLegal}
+          onOpenCrisisSupport={() => setCrisisModal({ open: true, mode: 'danger' })}
+        />
+        <CrisisFlowModal
+          isOpen={crisisModal.open}
+          mode={crisisModal.mode}
+          onClose={() => setCrisisModal((prev) => ({ ...prev, open: false }))}
+          onSwitchMode={(mode) => setCrisisModal({ open: true, mode })}
+        />
+      </>
     );
   }
 
@@ -1221,6 +1298,9 @@ export default function App() {
           onTypingActivity={handleTypingActivity}
           onChangeTimer={handleChangeTimer}
           onDeleteChat={handleDeleteChat}
+          onBlockBothSides={(id) => void handleBlockBothSides(id)}
+          onOpenReportModal={(id) => setReportModalConvId(id)}
+          onOpenCrisisFlow={(mode) => setCrisisModal({ open: true, mode })}
           onOpenSafetyModal={() => setSafetyModalConvId(activeConversation.id)}
           onStartVoiceCall={handleStartVoiceCall}
           onToggleMute={handleToggleMute}
@@ -1228,7 +1308,6 @@ export default function App() {
           onEndCall={handleEndCall}
           onToggleReaction={handleToggleReaction}
           onDeleteMessage={handleDeleteMessage}
-          onWipeAttachment={handleWipeAttachment}
         />
       ) : (
         <>
@@ -1282,6 +1361,19 @@ export default function App() {
         isOpen={showMoodRoomModal}
         onClose={() => setShowMoodRoomModal(false)}
         onMatchHuman={handleMatchMoodHuman}
+      />
+
+      <ReportModal
+        conversation={reportModalConversation}
+        onClose={() => setReportModalConvId(null)}
+        onSubmitReport={handleSubmitSafetyReport}
+      />
+
+      <CrisisFlowModal
+        isOpen={crisisModal.open}
+        mode={crisisModal.mode}
+        onClose={() => setCrisisModal((prev) => ({ ...prev, open: false }))}
+        onSwitchMode={(mode) => setCrisisModal({ open: true, mode })}
       />
 
       <SafetyHashModal

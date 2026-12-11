@@ -17,7 +17,7 @@ interface AuthSessionContextValue {
   isEntering: boolean;
   authError: string | null;
   session: SessionIdentity | null;
-  enterAsGuest: (alias: string) => Promise<SessionIdentity | null>;
+  enterAsGuest: (alias: string, isAdultConfirmed: boolean) => Promise<SessionIdentity | null>;
   wipeAndSignOut: () => Promise<void>;
 }
 
@@ -65,24 +65,28 @@ const ClerkAuthBridge: React.FC<{
   const session = derivedClerkSession ?? localFallbackSession;
 
   const enterAsGuest = useCallback(
-    async (alias: string): Promise<SessionIdentity | null> => {
+    async (alias: string, isAdultConfirmed: boolean): Promise<SessionIdentity | null> => {
       setIsEntering(true);
       setAuthError(null);
       try {
         const res = await fetch('/api/auth/guest', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ alias }),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'Quietline',
+          },
+          body: JSON.stringify({ alias, isAdultConfirmed }),
         });
-        if (!res.ok) {
-          throw new Error('Could not initialize anonymous session');
-        }
-        const data = (await res.json()) as {
-          mode: 'clerk' | 'local';
+        const data = (await res.json().catch(() => ({}))) as {
+          mode?: 'clerk' | 'local';
           ticket?: string;
-          userId: string;
-          alias: string;
+          userId?: string;
+          alias?: string;
+          error?: string;
         };
+        if (!res.ok || !data.userId || !data.alias) {
+          throw new Error(data.error || 'Could not initialize anonymous session');
+        }
 
         if (data.mode === 'clerk' && data.ticket && signInLoaded && signIn && setActive) {
           const attempt = await signIn.create({
@@ -113,7 +117,10 @@ const ClerkAuthBridge: React.FC<{
 
   const wipeAndSignOut = useCallback(async () => {
     try {
-      await fetch('/api/auth/wipe', { method: 'POST' });
+      await fetch('/api/auth/wipe', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'Quietline' },
+      });
     } catch {
       // Ignore network failure during local wipe
     }
@@ -152,34 +159,47 @@ const LocalAuthBridge: React.FC<{
   const [isEntering, setIsEntering] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const enterAsGuest = useCallback(async (alias: string): Promise<SessionIdentity | null> => {
-    setIsEntering(true);
-    setAuthError(null);
-    try {
-      const res = await fetch('/api/auth/guest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ alias }),
-      });
-      if (!res.ok) {
-        throw new Error('Could not initialize anonymous session');
+  const enterAsGuest = useCallback(
+    async (alias: string, isAdultConfirmed: boolean): Promise<SessionIdentity | null> => {
+      setIsEntering(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/guest', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'Quietline',
+          },
+          body: JSON.stringify({ alias, isAdultConfirmed }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          userId?: string;
+          alias?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.userId || !data.alias) {
+          throw new Error(data.error || 'Could not initialize anonymous session');
+        }
+        const identity = buildSessionIdentity(data.userId, data.alias);
+        setSession(identity);
+        return identity;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to start session';
+        setAuthError(msg);
+        return null;
+      } finally {
+        setIsEntering(false);
       }
-      const data = (await res.json()) as { userId: string; alias: string };
-      const identity = buildSessionIdentity(data.userId, data.alias);
-      setSession(identity);
-      return identity;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to start session';
-      setAuthError(msg);
-      return null;
-    } finally {
-      setIsEntering(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const wipeAndSignOut = useCallback(async () => {
     try {
-      await fetch('/api/auth/wipe', { method: 'POST' });
+      await fetch('/api/auth/wipe', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'Quietline' },
+      });
     } catch {
       // Ignore network failure during local wipe
     }

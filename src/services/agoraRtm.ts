@@ -1,5 +1,5 @@
 import AgoraRTM, { type RTMClient, type RTMEvents } from 'agora-rtm-sdk';
-import type { Attachment, DisappearTimer, MoodTag } from '../types/chat';
+import type { DisappearTimer, MoodTag } from '../types/chat';
 import { fetchAgoraTokens, sanitizeChannelId } from './agoraTokens';
 
 export type RtmWirePayload =
@@ -9,7 +9,6 @@ export type RtmWirePayload =
       senderAlias: string;
       text: string;
       timer: DisappearTimer;
-      attachment?: Attachment;
       sentAt: number;
     }
   | {
@@ -30,6 +29,10 @@ export type RtmWirePayload =
     }
   | {
       type: 'wipe';
+      senderAlias: string;
+    }
+  | {
+      type: 'block';
       senderAlias: string;
     }
   | {
@@ -228,16 +231,7 @@ class AgoraRtmService {
 
     try {
       // Zero cloud history: storeInHistory explicitly false
-      let serialized = JSON.stringify(payload);
-      if (serialized.length > 28000 && payload.type === 'chat' && payload.attachment) {
-        serialized = JSON.stringify({
-          ...payload,
-          attachment: {
-            ...payload.attachment,
-            url: '#',
-          },
-        });
-      }
+      const serialized = JSON.stringify(payload);
       await this.client.publish(safeChannel, serialized, {
         channelType: 'MESSAGE',
         storeInHistory: false,

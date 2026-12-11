@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
+  Flag,
   Flame,
   Globe,
   Hash,
   Heart,
   Link2,
+  Lock,
   MessageSquarePlus,
   RefreshCw,
   ShieldAlert,
@@ -20,7 +22,16 @@ import {
   TIMER_OPTIONS,
   generateRandomAlias,
 } from '../data/mockHumanData';
-import type { Conversation, DisappearTimer, MoodTag } from '../types/chat';
+import type {
+  Conversation,
+  DisappearTimer,
+  MoodTag,
+  ReportReason,
+  SafetyReportReceipt,
+} from '../types/chat';
+
+const CONSENT_REMINDER =
+  'Do not share personal information. You can end and wipe this session at any time.';
 
 /* -------------------------------------------------------------------------- */
 /* 1. New Message Modal (1-on-1 Private Chat)                                 */
@@ -61,7 +72,7 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold">New Message</h2>
-              <p className="text-xs text-[#8E8E93]">Start a direct 1-on-1 encrypted chat</p>
+              <p className="text-xs text-[#8E8E93]">Start a direct 1-on-1 text chat</p>
             </div>
           </div>
           <button
@@ -103,6 +114,11 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="p-3 rounded-2xl bg-[#14141A] flex items-start gap-2.5 text-[11px] text-[#8E8E93] leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-[#D946EF] shrink-0 mt-0.5" />
+          <span>{CONSENT_REMINDER}</span>
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
@@ -174,7 +190,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold">Create Group</h2>
-              <p className="text-xs text-[#8E8E93]">Encrypted ephemeral group chat</p>
+              <p className="text-xs text-[#8E8E93]">Ephemeral human group chat</p>
             </div>
           </div>
           <button
@@ -241,6 +257,8 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             ))}
           </div>
         </div>
+
+        <p className="text-[11px] text-[#8E8E93] px-1">{CONSENT_REMINDER}</p>
 
         <div className="flex justify-end gap-2 pt-1">
           <button
@@ -338,7 +356,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
               maxLength={80}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Share patches, tape loops, or quiet listening picks"
+              placeholder="Share notes or quiet listening picks"
               className="w-full min-h-[44px] px-4 py-2.5 rounded-full border-none outline-none bg-[#14141A] text-sm text-[#FFFFFF] placeholder:text-[#8E8E93]"
             />
           </div>
@@ -370,7 +388,7 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
 interface InviteFriendsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onOpenInviteChannel: (channelId: string, timer: DisappearTimer) => void;
+  onOpenInviteChannel: (channelId: string, timer: DisappearTimer) => Promise<void> | void;
 }
 
 function generateChannelToken(): string {
@@ -479,6 +497,11 @@ export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
           />
         </label>
 
+        <div className="p-3 rounded-2xl bg-[#14141A] flex items-start gap-2.5 text-[11px] text-[#8E8E93] leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-[#D946EF] shrink-0 mt-0.5" />
+          <span>{CONSENT_REMINDER}</span>
+        </div>
+
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-1">
           <button
             type="button"
@@ -496,7 +519,7 @@ export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
             type="button"
             onClick={() => {
               handleCopy();
-              onOpenInviteChannel(channelId, defaultTimer);
+              void onOpenInviteChannel(channelId, defaultTimer);
               setChannelId(generateChannelToken());
               onClose();
             }}
@@ -526,14 +549,18 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
   onMatchHuman,
 }) => {
   const [matchingTag, setMatchingTag] = useState<MoodTag | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const handleJoinRoom = async (tag: MoodTag) => {
     setMatchingTag(tag);
+    setRoomError(null);
     try {
       await onMatchHuman(tag);
       onClose();
+    } catch (err) {
+      setRoomError(err instanceof Error ? err.message : 'Unable to enter Mood Room right now.');
     } finally {
       setMatchingTag(null);
     }
@@ -564,6 +591,18 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
           </button>
         </div>
 
+        {/* Pre-Match Consent Banner */}
+        <div className="p-3.5 rounded-2xl bg-[#14141A] flex items-start gap-2.5 text-xs text-[#8E8E93] leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-[#EC4899] shrink-0 mt-0.5" />
+          <span>{CONSENT_REMINDER}</span>
+        </div>
+
+        {roomError && (
+          <div className="p-3 rounded-2xl bg-[#1B1218] text-xs text-[#EC4899]">
+            {roomError}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {MOOD_ROOMS.map((room) => {
             const isPairing = matchingTag === room.tag;
@@ -593,7 +632,7 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
         </div>
 
         <p className="text-[11px] text-[#8E8E93] text-center">
-          100% Human. Zero AI bots or automated matching profiles.
+          100% Human. Text-first MVP · Rate-limited against spam.
         </p>
       </div>
     </div>
@@ -601,7 +640,229 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* 6. Safety Hash Modal                                                       */
+/* 6. Two-Mode Safety Report Modal (Metadata Default vs Opt-In Evidence)      */
+/* -------------------------------------------------------------------------- */
+interface ReportModalProps {
+  conversation: Conversation | null;
+  onClose: () => void;
+  onSubmitReport: (params: {
+    conversation: Conversation;
+    reason: ReportReason;
+    includeEvidence: boolean;
+    alsoBlock: boolean;
+  }) => Promise<SafetyReportReceipt>;
+}
+
+const REPORT_REASONS: { value: ReportReason; label: string; detail: string }[] = [
+  {
+    value: 'sexual_harassment',
+    label: 'Sexual Harassment',
+    detail: 'Unwanted sexual remarks or coercion',
+  },
+  {
+    value: 'threat',
+    label: 'Threat or Violence',
+    detail: 'Threats of harm, extortion, or doxxing',
+  },
+  {
+    value: 'hate',
+    label: 'Hate or Abuse',
+    detail: 'Slurs, targeted harassment, or dehumanizing hate',
+  },
+  {
+    value: 'scam',
+    label: 'Scam or Phishing',
+    detail: 'Fraudulent links, crypto/OTP scams, or impersonation',
+  },
+  {
+    value: 'self_harm',
+    label: 'Self-Harm Risk',
+    detail: 'User expressing acute distress or self-harm intent',
+  },
+];
+
+export const ReportModal: React.FC<ReportModalProps> = ({
+  conversation,
+  onClose,
+  onSubmitReport,
+}) => {
+  const [reason, setReason] = useState<ReportReason>('sexual_harassment');
+  const [includeEvidence, setIncludeEvidence] = useState(false);
+  const [alsoBlock, setAlsoBlock] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<SafetyReportReceipt | null>(null);
+
+  if (!conversation) return null;
+
+  const recentCount = conversation.messages.filter((m) => m.sender !== 'system').slice(-10).length;
+
+  const handleClose = () => {
+    setReceipt(null);
+    setErrorMsg(null);
+    setIncludeEvidence(false);
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await onSubmitReport({
+        conversation,
+        reason,
+        includeEvidence,
+        alsoBlock,
+      });
+      setReceipt(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to send safety report.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+      <div className="w-full max-w-md rounded-3xl border-none outline-none bg-[#0E0E12] p-6 space-y-5 text-[#FFFFFF] max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-pink-500/15 text-[#EC4899] flex items-center justify-center shrink-0">
+              <Flag className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold">Report &amp; Safety Control</h2>
+              <p className="text-xs text-[#8E8E93]">
+                {conversation.peerAlias} · Metadata-only by default
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="Close modal"
+            className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#14141A] text-[#8E8E93] hover:text-[#FFFFFF] flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {receipt ? (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-[#14141A] space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-[#FFFFFF] font-semibold">
+                <ShieldCheck className="w-4 h-4 text-[#EC4899]" />
+                <span>Safety Report Recorded ({receipt.reportId})</span>
+              </div>
+              <p className="text-[#8E8E93] leading-relaxed">
+                {receipt.capsuleCreated
+                  ? `Encrypted evidence capsule (${receipt.capsuleMessageCount} messages) sealed with AES-256-GCM under a strict 7-day TTL. Never used for ads or AI training.`
+                  : 'Metadata-only report logged (zero chat text included). Auto-purges in 24–72 hours.'}
+              </p>
+              <p className="text-[11px] text-[#8E8E93]">
+                Outcome: <span className="text-[#FFFFFF] font-medium">{receipt.outcome}</span>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleClose}
+              className="w-full min-h-[42px] rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <label className="text-xs text-[#8E8E93]">Select Reason</label>
+              <div className="space-y-1.5">
+                {REPORT_REASONS.map((item) => {
+                  const selected = reason === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => setReason(item.value)}
+                      className={`w-full text-left px-3.5 py-2.5 rounded-2xl border-none outline-none transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-gradient-to-r from-purple-600/25 via-fuchsia-600/25 to-pink-500/25 text-[#FFFFFF]'
+                          : 'bg-[#14141A] text-[#FFFFFF] hover:bg-[#1B1B24]'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">{item.label}</p>
+                      <p className="text-[11px] text-[#8E8E93]">{item.detail}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Opt-in AES-256-GCM Encrypted Evidence Capsule */}
+            <label className="flex items-start justify-between gap-3 p-3.5 rounded-2xl bg-[#14141A] cursor-pointer">
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-[#FFFFFF] flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#D946EF]" />
+                  <span>Include last {recentCount || 10} messages (Encrypted Capsule)</span>
+                </p>
+                <p className="text-[11px] text-[#8E8E93] leading-relaxed">
+                  Off by default (metadata only). When enabled, messages are encrypted via AES-256-GCM with a strict 7-day TTL for Trust &amp; Safety only.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={includeEvidence}
+                onChange={(e) => setIncludeEvidence(e.target.checked)}
+                className="mt-1 w-4 h-4 accent-[#EC4899] border-none outline-none cursor-pointer shrink-0"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#14141A] cursor-pointer">
+              <div>
+                <p className="text-xs font-medium text-[#FFFFFF]">
+                  Block &amp; close session on both sides
+                </p>
+                <p className="text-[11px] text-[#8E8E93]">
+                  Immediately terminates this thread locally and notifies peer channel
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={alsoBlock}
+                onChange={(e) => setAlsoBlock(e.target.checked)}
+                className="w-4 h-4 accent-[#EC4899] border-none outline-none cursor-pointer shrink-0"
+              />
+            </label>
+
+            {errorMsg && <p className="text-xs text-[#EC4899]">{errorMsg}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleClose}
+                className="min-h-[40px] px-4 rounded-full border-none outline-none bg-[#14141A] hover:bg-[#1C1C24] text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="min-h-[40px] px-5 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 hover:brightness-110 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isSubmitting ? 'Submitting...' : alsoBlock ? 'Submit & Block' : 'Submit Report'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 7. Safety Hash Modal                                                       */
 /* -------------------------------------------------------------------------- */
 interface SafetyHashModalProps {
   conversation: Conversation | null;
@@ -672,7 +933,7 @@ export const SafetyHashModal: React.FC<SafetyHashModalProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* 7. Indie Project $3 Tip Modal                                              */
+/* 8. Indie Project $3 Tip Modal                                              */
 /* -------------------------------------------------------------------------- */
 interface TipModalProps {
   isOpen: boolean;
@@ -745,7 +1006,7 @@ export const TipModal: React.FC<TipModalProps> = ({ isOpen, onClose }) => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* 8. Wipe All Data Confirmation Modal                                        */
+/* 9. Wipe All Data Confirmation Modal                                        */
 /* -------------------------------------------------------------------------- */
 interface WipeConfirmModalProps {
   isOpen: boolean;
@@ -772,7 +1033,7 @@ export const WipeConfirmModal: React.FC<WipeConfirmModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold">Wipe All Data?</h2>
-              <p className="text-xs text-[#8E8E93]">Immediate local zero-trace purge</p>
+              <p className="text-xs text-[#8E8E93]">Immediate conversation plane purge</p>
             </div>
           </div>
           <button
@@ -786,8 +1047,7 @@ export const WipeConfirmModal: React.FC<WipeConfirmModalProps> = ({
         </div>
 
         <p className="text-sm text-[#8E8E93] leading-relaxed">
-          Permanently purges all direct chats, groups, communities, media, and voice logs from this
-          session.
+          Permanently purges all direct chats, groups, communities, and voice state from your local session. Short-lived safety rate limits remain separate and auto-expire.
         </p>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">

@@ -1,31 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
+  Ban,
   Check,
   Clock,
   Copy,
-  EyeOff,
-  FileText,
+  Flag,
   Flame,
-  Image as ImageIcon,
+  HeartHandshake,
   LogOut,
   MoreVertical,
-  Paperclip,
   Phone,
+  ShieldAlert,
   ShieldCheck,
   SmilePlus,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
-import {
-  REACTION_EMOJIS,
-  SAMPLE_ATTACHMENTS,
-  TIMER_OPTIONS,
-} from '../data/mockHumanData';
+import { REACTION_EMOJIS, TIMER_OPTIONS } from '../data/mockHumanData';
+import { analyzeMessageSafety } from '../services/crisisDetector';
 import type {
-  Attachment,
   Conversation,
   DisappearTimer,
   Message,
@@ -39,10 +35,13 @@ interface ChatViewProps {
   now: number;
   voiceCall: VoiceCallState;
   onBack: () => void;
-  onSendMessage: (conversationId: string, text: string, attachment?: Attachment) => void;
+  onSendMessage: (conversationId: string, text: string) => void;
   onTypingActivity?: (conversationId: string, isTyping: boolean) => void;
   onChangeTimer: (conversationId: string, timer: DisappearTimer) => void;
   onDeleteChat: (conversationId: string) => void;
+  onBlockBothSides: (conversationId: string) => void;
+  onOpenReportModal: (conversationId: string) => void;
+  onOpenCrisisFlow: (mode: 'danger' | 'grounding') => void;
   onOpenSafetyModal: () => void;
   onStartVoiceCall: (conversation: Conversation) => void;
   onToggleMute: () => void;
@@ -50,7 +49,6 @@ interface ChatViewProps {
   onEndCall: () => void;
   onToggleReaction: (conversationId: string, messageId: string, emoji: string) => void;
   onDeleteMessage: (conversationId: string, messageId: string) => void;
-  onWipeAttachment: (conversationId: string, messageId: string) => void;
 }
 
 function formatClockTime(ts: number): string {
@@ -77,6 +75,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onTypingActivity,
   onChangeTimer,
   onDeleteChat,
+  onBlockBothSides,
+  onOpenReportModal,
+  onOpenCrisisFlow,
   onOpenSafetyModal,
   onStartVoiceCall,
   onToggleMute,
@@ -84,18 +85,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onEndCall,
   onToggleReaction,
   onDeleteMessage,
-  onWipeAttachment,
 }) => {
   const [draft, setDraft] = useState('');
-  const [pendingAttachment, setPendingAttachment] = useState<Attachment | undefined>(undefined);
-  const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showPeerPopover, setShowPeerPopover] = useState(false);
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showMembersList, setShowMembersList] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [openReactionMessageId, setOpenReactionMessageId] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dismissedCrisisConv, setDismissedCrisisConv] = useState<Record<string, boolean>>({});
+  const [dismissedScamConv, setDismissedScamConv] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
 
@@ -104,13 +102,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [conversation.id, conversation.messages.length, conversation.isTyping]);
 
   useEffect(() => {
-    setShowAttachMenu(false);
     setShowPeerPopover(false);
     setShowGroupMenu(false);
     setShowMembersList(false);
     setCopiedInvite(false);
     setOpenReactionMessageId(null);
   }, [conversation.id]);
+
+  // Client-side on-device safety scan (never sent to server or AI)
+  const safetySignals = useMemo(() => {
+    let crisisRisk = false;
+    let scamHint: string | null = null;
+    let piiHint: string | null = null;
+
+    const recentMessages = conversation.messages.filter((m) => m.sender !== 'system').slice(-6);
+    for (const msg of recentMessages) {
+      const res = analyzeMessageSafety(msg.text);
+      if (res.crisisRisk) crisisRisk = true;
+      if (res.scamHint && !scamHint) scamHint = res.scamHint;
+      if (res.piiHint && !piiHint) piiHint = res.piiHint;
+    }
+
+    if (draft.trim().length > 0) {
+      const draftCheck = analyzeMessageSafety(draft);
+      if (draftCheck.crisisRisk) crisisRisk = true;
+      if (draftCheck.piiHint && !piiHint) piiHint = draftCheck.piiHint;
+    }
+
+    return { crisisRisk, scamHint, piiHint };
+  }, [conversation.messages, draft]);
+
+  const showCrisisPrompt = safetySignals.crisisRisk && !dismissedCrisisConv[conversation.id];
+  const cautionHint = safetySignals.scamHint || safetySignals.piiHint;
+  const showCautionBanner = Boolean(cautionHint) && !dismissedScamConv[conversation.id];
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
@@ -129,12 +153,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleSend = (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed && !pendingAttachment) return;
-    onSendMessage(conversation.id, trimmed, pendingAttachment);
+    if (!trimmed) return;
+    onSendMessage(conversation.id, trimmed);
     onTypingActivity?.(conversation.id, false);
     setDraft('');
-    setPendingAttachment(undefined);
-    setShowAttachMenu(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -142,23 +164,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       e.preventDefault();
       handleSend();
     }
-  };
-
-  const handleLocalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const isImage = file.type.startsWith('image/');
-    const sizeKb = Math.max(1, Math.round(file.size / 1024));
-    const sizeLabel = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
-    setPendingAttachment({
-      id: `att-${Date.now()}`,
-      kind: isImage ? 'image' : 'file',
-      name: file.name,
-      sizeLabel,
-      url: URL.createObjectURL(file),
-    });
-    setShowAttachMenu(false);
-    e.target.value = '';
   };
 
   const handleCopyGroupInvite = () => {
@@ -176,22 +181,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   return (
     <div className="h-screen w-full flex flex-col bg-[#000000] text-[#FFFFFF] relative overflow-hidden">
-      {/* Pure Pitch-Black Borderless Header (Zero borders, zero shadow, zero dividers) */}
+      {/* Pure Pitch-Black Borderless Header (Always-visible End & Wipe + Report + Controls) */}
       <header className="w-full px-3 sm:px-6 pt-3.5 pb-2.5 bg-[#000000] z-30 shrink-0">
         <div className="max-w-3xl mx-auto h-10 flex items-center justify-between gap-2 relative">
-          {/* Left: Clean Minimalist Back Arrow */}
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to main list"
-            className="w-10 h-10 -ml-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer shrink-0 z-10"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+          {/* Left: Back Arrow + Always-Visible End & Wipe Button */}
+          <div className="flex items-center gap-1.5 shrink-0 z-10">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to main list"
+              className="w-9 h-9 -ml-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
 
-          {/* Center: Distinct Centered Title Layout */}
+            <button
+              type="button"
+              onClick={() => onDeleteChat(conversation.id)}
+              title="End & Wipe this session immediately"
+              className="h-8 px-2.5 rounded-full border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-[11px] font-semibold text-[#EC4899] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            >
+              <Flame className="w-3 h-3" />
+              <span>End &amp; Wipe</span>
+            </button>
+          </div>
+
+          {/* Center: Peer or Room Title */}
           {isDirect ? (
-            <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[54%] pointer-events-none">
+            <div className="hidden sm:flex absolute left-1/2 -translate-x-1/2 flex-col items-center justify-center max-w-[44%] pointer-events-none">
               <div className="flex items-center gap-2 max-w-full">
                 <h1 className="text-[15px] font-semibold tracking-tight text-[#FFFFFF] truncate">
                   {conversation.peerAlias}
@@ -210,7 +227,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[60%] pointer-events-none text-center">
+            <div className="hidden sm:flex absolute left-1/2 -translate-x-1/2 flex-col items-center justify-center max-w-[46%] pointer-events-none text-center">
               <h1 className="text-[15px] font-semibold tracking-tight text-[#FFFFFF] truncate max-w-full">
                 {conversation.peerAlias}
               </h1>
@@ -224,10 +241,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Right: Distinct Controls */}
+          {/* Mobile compact center title */}
+          <div className="flex sm:hidden flex-col items-center min-w-0 flex-1 px-1 text-center pointer-events-none">
+            <h1 className="text-xs font-semibold text-[#FFFFFF] truncate max-w-full">
+              {conversation.peerAlias}
+            </h1>
+            {!isDirect && (
+              <span className="text-[10px] text-[#8E8E93] tabular-nums truncate">
+                {onlineMembers} online
+              </span>
+            )}
+          </div>
+
+          {/* Right: Safety Report + Voice/Menu */}
           {isDirect ? (
-            <div className="flex items-center gap-2 shrink-0 z-10">
-              {/* Anonymous Voice Call Phone Icon */}
+            <div className="flex items-center gap-1.5 shrink-0 z-10">
+              <button
+                type="button"
+                onClick={() => onOpenReportModal(conversation.id)}
+                title="Report abuse"
+                aria-label="Report abuse"
+                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#121216] text-[#8E8E93] hover:text-[#EC4899] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <Flag className="w-4 h-4" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => (isThisCallActive ? onEndCall() : onStartVoiceCall(conversation))}
@@ -250,7 +288,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   aria-label="Open contact session details"
                   className="w-9 h-9 rounded-full border-none outline-none flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
                 >
-                  <GeometricAvatar seed={conversation.avatarSeed} size={34} />
+                  <GeometricAvatar seed={conversation.avatarSeed} size={32} />
                 </button>
 
                 {showPeerPopover && (
@@ -315,133 +353,153 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Wipe / End Chat */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPeerPopover(false);
-                          onDeleteChat(conversation.id);
-                        }}
-                        className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                      >
-                        <Flame className="w-3.5 h-3.5" />
-                        <span>Wipe / End Chat</span>
-                      </button>
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPeerPopover(false);
+                            onBlockBothSides(conversation.id);
+                          }}
+                          className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Block &amp; Close Both Sides</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPeerPopover(false);
+                            onOpenReportModal(conversation.id);
+                          }}
+                          className="w-full min-h-[36px] px-3 py-2 rounded-xl border-none outline-none bg-[#1A1A22] hover:bg-[#22222C] text-xs font-medium text-[#FFFFFF] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Flag className="w-3.5 h-3.5 text-[#D946EF]" />
+                          <span>Report Conversation</span>
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}
               </div>
             </div>
           ) : (
-            /* Group & Community Right: Single Three-Dots Menu Icon */
-            <div className="relative shrink-0 z-10">
+            <div className="flex items-center gap-1 shrink-0 z-10">
               <button
                 type="button"
-                onClick={() => setShowGroupMenu((v) => !v)}
-                aria-label="Open group or community options"
-                className="w-10 h-10 -mr-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer"
+                onClick={() => onOpenReportModal(conversation.id)}
+                title="Report abuse"
+                aria-label="Report abuse"
+                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#121216] text-[#8E8E93] hover:text-[#EC4899] flex items-center justify-center transition-colors cursor-pointer"
               >
-                <MoreVertical className="w-5 h-5" />
+                <Flag className="w-4 h-4" />
               </button>
 
-              {showGroupMenu && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={() => setShowGroupMenu(false)}
-                  />
-                  <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[#121216] p-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-40 space-y-3">
-                    {/* Disappearing Timer Settings */}
-                    <div className="space-y-2 px-1">
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#8E8E93]">
-                        <Clock className="w-3 h-3 text-[#D946EF]" />
-                        <span>Disappearing Timer</span>
-                      </div>
-                      <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[#0A0A0D]">
-                        {TIMER_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => onChangeTimer(conversation.id, opt.value)}
-                            className={`min-h-[30px] px-1.5 rounded-full border-none outline-none text-[11px] font-medium transition-all cursor-pointer ${
-                              conversation.timer === opt.value
-                                ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white'
-                                : 'text-[#8E8E93] hover:text-[#FFFFFF]'
-                            }`}
-                          >
-                            {opt.shortLabel}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowGroupMenu((v) => !v)}
+                  aria-label="Open group or community options"
+                  className="w-9 h-9 -mr-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
 
-                    {/* Invite Link Copy */}
-                    <button
-                      type="button"
-                      onClick={handleCopyGroupInvite}
-                      className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium text-[#FFFFFF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        {copiedInvite ? (
-                          <Check className="w-4 h-4 text-[#EC4899]" />
-                        ) : (
-                          <Copy className="w-4 h-4 text-[#D946EF]" />
-                        )}
-                        <span>{copiedInvite ? 'Invite Link Copied' : 'Copy Invite Link'}</span>
-                      </span>
-                    </button>
+                {showGroupMenu && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setShowGroupMenu(false)}
+                    />
+                    <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[#121216] p-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-40 space-y-3">
+                      <div className="space-y-2 px-1">
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#8E8E93]">
+                          <Clock className="w-3 h-3 text-[#D946EF]" />
+                          <span>Disappearing Timer</span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[#0A0A0D]">
+                          {TIMER_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => onChangeTimer(conversation.id, opt.value)}
+                              className={`min-h-[30px] px-1.5 rounded-full border-none outline-none text-[11px] font-medium transition-all cursor-pointer ${
+                                conversation.timer === opt.value
+                                  ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white'
+                                  : 'text-[#8E8E93] hover:text-[#FFFFFF]'
+                              }`}
+                            >
+                              {opt.shortLabel}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
 
-                    {/* Member List Toggle */}
-                    <div className="space-y-1.5">
                       <button
                         type="button"
-                        onClick={() => setShowMembersList((v) => !v)}
+                        onClick={handleCopyGroupInvite}
                         className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium text-[#FFFFFF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                       >
                         <span className="inline-flex items-center gap-2.5">
-                          <Users className="w-4 h-4 text-[#EC4899]" />
-                          <span>Member List</span>
-                        </span>
-                        <span className="text-[11px] tabular-nums text-[#8E8E93]">
-                          {totalMembers}
+                          {copiedInvite ? (
+                            <Check className="w-4 h-4 text-[#EC4899]" />
+                          ) : (
+                            <Copy className="w-4 h-4 text-[#D946EF]" />
+                          )}
+                          <span>{copiedInvite ? 'Invite Link Copied' : 'Copy Invite Link'}</span>
                         </span>
                       </button>
 
-                      {showMembersList && (
-                        <div className="px-2 py-1.5 rounded-xl bg-[#0A0A0D] space-y-1.5 max-h-36 overflow-y-auto">
-                          {(conversation.members ?? ['You']).map((member) => (
-                            <div
-                              key={member}
-                              className="flex items-center justify-between gap-2 px-1.5 py-1 text-xs"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <GeometricAvatar seed={member} size={22} />
-                                <span className="text-[#FFFFFF] truncate">{member}</span>
-                              </div>
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] shrink-0" />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowMembersList((v) => !v)}
+                          className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium text-[#FFFFFF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <Users className="w-4 h-4 text-[#EC4899]" />
+                            <span>Member List</span>
+                          </span>
+                          <span className="text-[11px] tabular-nums text-[#8E8E93]">
+                            {totalMembers}
+                          </span>
+                        </button>
 
-                    {/* Leave Group / Community */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowGroupMenu(false);
-                        onDeleteChat(conversation.id);
-                      }}
-                      className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>
-                        {conversation.kind === 'group' ? 'Leave Group' : 'Leave Community'}
-                      </span>
-                    </button>
-                  </div>
-                </>
-              )}
+                        {showMembersList && (
+                          <div className="px-2 py-1.5 rounded-xl bg-[#0A0A0D] space-y-1.5 max-h-36 overflow-y-auto">
+                            {(conversation.members ?? ['You']).map((member) => (
+                              <div
+                                key={member}
+                                className="flex items-center justify-between gap-2 px-1.5 py-1 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <GeometricAvatar seed={member} size={22} />
+                                  <span className="text-[#FFFFFF] truncate">{member}</span>
+                                </div>
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] shrink-0" />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGroupMenu(false);
+                          onDeleteChat(conversation.id);
+                        }}
+                        className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>
+                          {conversation.kind === 'group' ? 'Leave & Wipe Group' : 'Leave & Wipe Community'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -456,10 +514,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
 
       {/* Distraction-Free Centered Message Stream */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 pb-32">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 pb-44">
         <div className="max-w-3xl mx-auto space-y-3">
           <p className="text-center text-[11px] text-[#8E8E93] pb-3">
-            100% Human. Zero AI scanning your messages.
+            100% Human · Text-first MVP · Do not share personal info
           </p>
 
           {conversation.messages.length === 0 ? (
@@ -480,7 +538,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               const isMe = msg.sender === 'me';
               const remaining = msg.expiresAt ? formatRemaining(msg.expiresAt, now) : null;
-              const imgFailed = msg.attachment ? failedImages[msg.attachment.id] : false;
 
               return (
                 <div
@@ -498,87 +555,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       isMe ? 'flex-row-reverse' : 'flex-row'
                     }`}
                   >
-                    {/* Floating Pill Bubble */}
+                    {/* Floating Pill Bubble (Text-First MVP) */}
                     <div
-                      className={`rounded-3xl px-4 py-2.5 space-y-2 ${
+                      className={`rounded-3xl px-4 py-2.5 space-y-1.5 ${
                         isMe
                           ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white rounded-br-md'
                           : 'bg-[#121216] text-[#FFFFFF] rounded-bl-md'
                       }`}
                     >
-                      {/* Ephemeral Attachment */}
-                      {msg.attachment && (
-                        <div className="space-y-1.5">
-                          {msg.attachment.isWiped ? (
-                            <div className="px-3 py-2 rounded-2xl bg-black/25 flex items-center gap-2 text-xs text-[#8E8E93]">
-                              <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                              <span>Ephemeral media wiped</span>
-                            </div>
-                          ) : msg.attachment.kind === 'image' ? (
-                            <div className="relative rounded-2xl overflow-hidden bg-[#0E0E12]">
-                              {!imgFailed ? (
-                                <img
-                                  src={msg.attachment.url}
-                                  alt={msg.attachment.name}
-                                  referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedImages((prev) => ({
-                                      ...prev,
-                                      [msg.attachment!.id]: true,
-                                    }))
-                                  }
-                                  className="w-full max-w-[280px] max-h-[220px] object-cover block"
-                                />
-                              ) : (
-                                <div className="w-[240px] h-[140px] flex flex-col items-center justify-center gap-1.5 bg-[#0E0E12] text-[#8E8E93] p-3 text-center">
-                                  <ImageIcon className="w-5 h-5" />
-                                  <span className="text-xs truncate max-w-full">
-                                    {msg.attachment.name}
-                                  </span>
-                                </div>
-                              )}
-                              <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-black/75 text-white text-[10px]">
-                                <span className="truncate">{msg.attachment.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => onWipeAttachment(conversation.id, msg.id)}
-                                  className="border-none outline-none underline text-[#EC4899] shrink-0 cursor-pointer"
-                                >
-                                  Wipe
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="px-3 py-2 rounded-2xl bg-black/25 flex items-center justify-between gap-3 text-xs">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <FileText className="w-4 h-4 shrink-0 text-[#EC4899]" />
-                                <div className="min-w-0">
-                                  <p className="font-medium truncate">{msg.attachment.name}</p>
-                                  <p className="text-[10px] opacity-75">
-                                    {msg.attachment.sizeLabel} · Ephemeral
-                                  </p>
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => onWipeAttachment(conversation.id, msg.id)}
-                                className="border-none outline-none text-[10px] underline shrink-0 cursor-pointer"
-                              >
-                                Wipe
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Message Text */}
                       {msg.text && (
                         <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
                           {msg.text}
                         </p>
                       )}
 
-                      {/* Timestamp + Live Disappearing Countdown */}
                       <div
                         className={`flex items-center justify-end gap-2 text-[10px] tabular-nums ${
                           isMe ? 'text-white/80' : 'text-[#8E8E93]'
@@ -691,130 +681,94 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
 
-      {/* Floating ChatGPT-Style Rounded Pill Input Bar */}
-      <div className="fixed bottom-0 left-0 right-0 px-4 pb-5 pt-6 bg-gradient-to-t from-[#000000] via-[#000000]/90 to-transparent pointer-events-none z-20">
-        <div className="max-w-3xl mx-auto pointer-events-auto space-y-2">
-          {pendingAttachment && (
-            <div className="p-2.5 rounded-2xl bg-[#121216] flex items-center justify-between gap-3 max-w-sm">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {pendingAttachment.kind === 'image' ? (
-                  <img
-                    src={pendingAttachment.url}
-                    alt={pendingAttachment.name}
-                    className="w-10 h-10 rounded-xl object-cover shrink-0"
-                  />
-                ) : (
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-r from-purple-600/20 to-pink-500/20 text-[#EC4899] flex items-center justify-center shrink-0">
-                    <FileText className="w-4 h-4" />
+      {/* Floating Bottom Area: On-Device Crisis / Caution Cards + Text-First Input Bar */}
+      <div className="fixed bottom-0 left-0 right-0 px-4 pb-5 pt-6 bg-gradient-to-t from-[#000000] via-[#000000]/95 to-transparent pointer-events-none z-20">
+        <div className="max-w-3xl mx-auto pointer-events-auto space-y-2.5">
+          {/* Strictly Client-Side Crisis Detection Prompt Card */}
+          {showCrisisPrompt && (
+            <div className="p-4 rounded-2xl bg-[#0E0E12] shadow-[0_12px_36px_rgba(0,0,0,0.85)] space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <HeartHandshake className="w-4 h-4 text-[#EC4899] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-[#FFFFFF] leading-relaxed">
+                      What you just shared sounds very heavy. Are you in immediate danger right now?
+                    </p>
+                    <p className="text-[11px] text-[#8E8E93]">
+                      On-device check only · Nothing is sent to any server or AI log.
+                    </p>
                   </div>
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-medium truncate">{pendingAttachment.name}</p>
-                  <p className="text-[11px] text-[#8E8E93]">{pendingAttachment.sizeLabel}</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDismissedCrisisConv((prev) => ({ ...prev, [conversation.id]: true }))
+                  }
+                  aria-label="Dismiss crisis notice"
+                  className="p-1 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedCrisisConv((prev) => ({ ...prev, [conversation.id]: true }));
+                    onOpenCrisisFlow('grounding');
+                  }}
+                  className="min-h-[34px] px-4 rounded-full border-none outline-none bg-[#1A1A22] hover:bg-[#24242F] text-xs font-medium text-[#FFFFFF] cursor-pointer"
+                >
+                  I am safe
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenCrisisFlow('danger')}
+                  className="min-h-[34px] px-4 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  I may be in danger
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Non-blocking Client-Side Scam / PII Caution Nudge */}
+          {showCautionBanner && cautionHint && (
+            <div className="px-3.5 py-2.5 rounded-2xl bg-[#121216] flex items-center justify-between gap-2 text-[11px] text-[#8E8E93]">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#D946EF] shrink-0" />
+                <span className="truncate sm:whitespace-normal">{cautionHint}</span>
               </div>
               <button
                 type="button"
-                onClick={() => setPendingAttachment(undefined)}
-                aria-label="Remove attachment"
-                className="p-1.5 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] cursor-pointer shrink-0"
+                onClick={() =>
+                  setDismissedScamConv((prev) => ({ ...prev, [conversation.id]: true }))
+                }
+                aria-label="Dismiss caution"
+                className="p-1 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3 h-3" />
               </button>
             </div>
           )}
 
+          {/* Text-First MVP Input Pill (Zero image/file/video uploads) */}
           <form
             onSubmit={handleSend}
-            className="flex items-end gap-2 bg-[#121216] rounded-[28px] px-3 py-2 relative shadow-[0_12px_40px_rgba(0,0,0,0.75)]"
+            className="flex items-end gap-2 bg-[#121216] rounded-[28px] pl-4 pr-2.5 py-2 relative shadow-[0_12px_40px_rgba(0,0,0,0.75)]"
           >
-            {/* Attachment Popover Button */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowAttachMenu((v) => !v)}
-                aria-label="Attach ephemeral image or file"
-                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#1C1C24] text-[#8E8E93] hover:text-[#EC4899] flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                onChange={handleLocalFileChange}
-                className="hidden"
-              />
-
-              {showAttachMenu && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={() => setShowAttachMenu(false)}
-                  />
-                  <div className="absolute bottom-full left-0 mb-3 w-64 rounded-2xl border-none outline-none bg-[#121216] shadow-[0_16px_48px_rgba(0,0,0,0.85)] p-2 z-40 space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="w-full text-left px-3 py-2 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium flex items-center gap-2 cursor-pointer"
-                    >
-                      <ImageIcon className="w-4 h-4 text-[#EC4899]" />
-                      <span>Upload Image or File...</span>
-                    </button>
-
-                    <p className="px-3 pt-1.5 pb-0.5 text-[10px] text-[#8E8E93]">
-                      Sample Ephemeral Media
-                    </p>
-                    {SAMPLE_ATTACHMENTS.map((sample) => (
-                      <button
-                        key={sample.id}
-                        type="button"
-                        onClick={() => {
-                          setPendingAttachment({ ...sample, id: `att-${Date.now()}` });
-                          setShowAttachMenu(false);
-                        }}
-                        className="w-full text-left px-3 py-1.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <span className="truncate">{sample.name}</span>
-                        <span className="text-[10px] text-[#8E8E93] shrink-0">
-                          {sample.sizeLabel}
-                        </span>
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingAttachment({
-                          id: `att-${Date.now()}`,
-                          kind: 'file',
-                          name: 'ephemeral-session-notes.txt',
-                          sizeLabel: '4 KB',
-                          url: '#',
-                        });
-                        setShowAttachMenu(false);
-                      }}
-                      className="w-full text-left px-3 py-1.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <span className="truncate">ephemeral-session-notes.txt</span>
-                      <span className="text-[10px] text-[#8E8E93] shrink-0">4 KB</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-
             <textarea
               rows={1}
               value={draft}
               onChange={(e) => handleDraftChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={`Message ${conversation.peerAlias}...`}
+              placeholder={`Message ${conversation.peerAlias} (text-only MVP)...`}
               className="flex-1 min-h-[36px] max-h-32 py-1.5 px-1 bg-transparent border-none outline-none text-sm text-[#FFFFFF] placeholder:text-[#8E8E93] resize-none"
             />
 
             <button
               type="submit"
-              disabled={!draft.trim() && !pendingAttachment}
+              disabled={!draft.trim()}
               aria-label="Send message"
               className="w-9 h-9 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 hover:brightness-110 disabled:opacity-30 disabled:pointer-events-none text-white flex items-center justify-center transition-all cursor-pointer shrink-0 shadow-[0_0_16px_rgba(236,72,153,0.3)]"
             >

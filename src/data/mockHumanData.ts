@@ -1,22 +1,5 @@
 import type { Conversation, DisappearTimer, MoodRoomOption } from '../types/chat';
 
-export const SAMPLE_ATTACHMENTS = [
-  {
-    id: 'sample-night-walk',
-    kind: 'image' as const,
-    name: 'midnight-rain-walk.jpg',
-    sizeLabel: '420 KB',
-    url: '/src/assets/images/ephemeral_night_walk_1796967558377.jpg',
-  },
-  {
-    id: 'sample-desk-coffee',
-    kind: 'image' as const,
-    name: 'morning-desk.jpg',
-    sizeLabel: '385 KB',
-    url: '/src/assets/images/ephemeral_desk_coffee_1796967559363.jpg',
-  },
-];
-
 export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '🙏'];
 
 export const TIMER_OPTIONS: { value: DisappearTimer; label: string; shortLabel: string }[] = [
@@ -117,22 +100,15 @@ export function createInitialConversations(now = Date.now()): Conversation[] {
         {
           id: 'm3',
           sender: 'peer',
-          text: 'Street looked weirdly peaceful tonight.',
+          text: 'Street looked weirdly peaceful tonight—wet asphalt reflecting streetlights.',
           createdAt: now - 3 * 60 * 1000,
           expiresAt: now + 4.2 * 60 * 1000,
-          attachment: {
-            id: 'att-night-walk',
-            kind: 'image',
-            name: 'midnight-rain-walk.jpg',
-            sizeLabel: '420 KB',
-            url: '/src/assets/images/ephemeral_night_walk_1796967558377.jpg',
-          },
           reactions: [{ emoji: '❤️', count: 1, reactedByMe: true }],
         },
         {
           id: 'm4',
           sender: 'me',
-          text: 'That reflection on the asphalt is great. Quiet nights beat crowded weekends every time.',
+          text: 'Quiet nights beat crowded weekends every time.',
           createdAt: now - 90 * 1000,
           expiresAt: now + 4.4 * 60 * 1000,
           reactions: [],
@@ -200,13 +176,6 @@ export function createInitialConversations(now = Date.now()): Conversation[] {
           text: 'Just cleared my desk. Coffee first thing tomorrow, zero notifications tonight.',
           createdAt: now - 2 * 60 * 1000,
           expiresAt: now + 55 * 60 * 1000,
-          attachment: {
-            id: 'att-desk-coffee',
-            kind: 'image',
-            name: 'morning-desk.jpg',
-            sizeLabel: '385 KB',
-            url: '/src/assets/images/ephemeral_desk_coffee_1796967559363.jpg',
-          },
           reactions: [{ emoji: '👍', count: 2, reactedByMe: false }],
         },
       ],
@@ -262,8 +231,8 @@ export function createInitialConversations(now = Date.now()): Conversation[] {
         },
       ],
       replyScript: [
-        'That wiped right on schedule. Zero trace left behind once the clock hits zero.',
-        'Received loud and clear! Feel free to test an ephemeral image or voice call too.',
+        'That wiped right on schedule. No trace left behind once the clock hits zero.',
+        'Received loud and clear! Text-first sessions feel so much calmer.',
       ],
       replyCursor: 0,
     },
@@ -344,7 +313,7 @@ export const MOOD_ROOMS: MoodRoomOption[] = [
   {
     tag: '#Vent',
     title: 'Honest Listening',
-    description: 'Get something off your chest with a real human listener. Zero logs.',
+    description: 'Get something off your chest with a real human listener. Temporary by default.',
     onlineHumans: 8,
     samplePeers: [
       {

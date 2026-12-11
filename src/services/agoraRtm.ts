@@ -1,4 +1,4 @@
-import AgoraRTM, { type RTMClient, type RTMEvents } from 'agora-rtm-sdk';
+import type { RTMClient, RTMEvents } from 'agora-rtm-sdk';
 import type { DisappearTimer, MoodTag } from '../types/chat';
 import { fetchAgoraTokens, sanitizeChannelId } from './agoraTokens';
 
@@ -81,6 +81,9 @@ class AgoraRtmService {
   }
 
   public async connect(uid: string, alias: string): Promise<boolean> {
+    if (typeof window === 'undefined') {
+      return false;
+    }
     this.currentAlias = alias;
     if (this.isLoggedIn && this.currentUid === uid && this.client) {
       return true;
@@ -100,6 +103,7 @@ class AgoraRtmService {
           await this.disconnect();
         }
 
+        const { default: AgoraRTM } = await import('agora-rtm-sdk');
         const rtm = new AgoraRTM.RTM(tokenResp.appId, tokenResp.uid, {
           presenceTimeout: 30,
           logUpload: false,

@@ -828,32 +828,29 @@ async function startServer(): Promise<void> {
           verifiedUid = auth.userId;
         }
       } catch {
-        // Fallback to signed guest cookie below
+        // Fallback to signed guest cookie or fallback sessionId below
       }
     }
     if (!verifiedUid) {
       verifiedUid = verifyGuestCookie(req);
     }
 
-    if (!verifiedUid) {
-      res.status(401).json({ error: 'Authentication required for channel tokens.' });
-      return;
-    }
-
     const channelName = typeof req.body?.channelName === 'string' ? req.body.channelName.trim() : '';
+    const requestedSessionId = sanitizeAgoraId(req.body?.sessionId);
     const requestedUid = sanitizeAgoraId(req.body?.uid);
-    const role = req.body?.role === 'subscriber' ? 'subscriber' : 'publisher';
 
     if (!channelName || !AGORA_NAME_REGEX.test(channelName)) {
       res.status(400).json({ error: 'Invalid channelName format.' });
       return;
     }
 
-    const uid = sanitizeAgoraId(verifiedUid) || requestedUid;
+    const uid = sanitizeAgoraId(verifiedUid) || requestedSessionId || requestedUid;
     if (!uid || !AGORA_NAME_REGEX.test(uid)) {
-      res.status(400).json({ error: 'Invalid user identifier.' });
+      res.status(400).json({ error: 'Valid sessionId or uid is required.' });
       return;
     }
+
+    const role = req.body?.role === 'subscriber' ? 'subscriber' : 'publisher';
 
     if (!agoraConfigured) {
       res.json({

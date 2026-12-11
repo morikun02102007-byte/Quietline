@@ -1,11 +1,9 @@
-import AgoraRTC, {
-  type IAgoraRTCClient,
-  type IMicrophoneAudioTrack,
-  type IRemoteAudioTrack,
+import type {
+  IAgoraRTCClient,
+  IMicrophoneAudioTrack,
+  IRemoteAudioTrack,
 } from 'agora-rtc-sdk-ng';
 import { fetchAgoraTokens, sanitizeChannelId } from './agoraTokens';
-
-AgoraRTC.setLogLevel(3); // Error-only logs
 
 export interface RtcCallbacks {
   onRemoteUserJoined?: (uid: string) => void;
@@ -25,6 +23,10 @@ class AgoraRtcService {
     uid: string,
     callbacks?: RtcCallbacks
   ): Promise<'connected' | 'preview'> {
+    if (typeof window === 'undefined') {
+      return 'preview';
+    }
+
     await this.leaveVoiceCall();
 
     const safeChannel = sanitizeChannelId(channelName);
@@ -33,6 +35,9 @@ class AgoraRtcService {
       if (!tokenResp.configured || !tokenResp.appId || !tokenResp.rtcToken) {
         return 'preview';
       }
+
+      const { default: AgoraRTC } = await import('agora-rtc-sdk-ng');
+      AgoraRTC.setLogLevel(3); // Error-only logs
 
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       this.client = client;
@@ -82,7 +87,7 @@ class AgoraRtcService {
   }
 
   public async setMuted(muted: boolean): Promise<void> {
-    if (!this.localAudioTrack) return;
+    if (typeof window === 'undefined' || !this.localAudioTrack) return;
     try {
       await this.localAudioTrack.setEnabled(!muted);
     } catch {
@@ -91,6 +96,7 @@ class AgoraRtcService {
   }
 
   public setSpeaker(enabled: boolean): void {
+    if (typeof window === 'undefined') return;
     this.speakerVolume = enabled ? 100 : 60;
     this.remoteAudioTracks.forEach((track) => {
       try {

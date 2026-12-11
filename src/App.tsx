@@ -14,6 +14,7 @@ import {
 } from './components/Modals';
 import { UnifiedFeed } from './components/UnifiedFeed';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { LegalView, type LegalDocType } from './components/LegalView';
 import { useAuthSession } from './context/AuthSessionContext';
 import {
   MOOD_ROOMS,
@@ -102,6 +103,14 @@ export default function App() {
   const [safetyModalConvId, setSafetyModalConvId] = useState<string | null>(null);
   const [showTipModal, setShowTipModal] = useState(false);
   const [showWipeModal, setShowWipeModal] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = window.location.pathname;
+    if (path === '/privacy') return 'privacy';
+    if (path === '/terms') return 'terms';
+    if (path === '/safety') return 'safety';
+    return null;
+  });
 
   const pendingTimeoutsRef = useRef<number[]>([]);
   const activeConvIdRef = useRef<string | null>(null);
@@ -1143,6 +1152,24 @@ export default function App() {
     await wipeAndSignOut();
   };
 
+  const handleNavigateLegal = (doc: LegalDocType) => {
+    setLegalDoc(doc);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', `/${doc}`);
+    }
+  };
+
+  const handleCloseLegal = () => {
+    setLegalDoc(null);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/');
+    }
+  };
+
+  if (legalDoc) {
+    return <LegalView docType={legalDoc} onBack={handleCloseLegal} />;
+  }
+
   if (!isReady) {
     return (
       <div className="min-h-screen w-full bg-[#000000] text-[#FFFFFF] flex items-center justify-center">
@@ -1158,6 +1185,7 @@ export default function App() {
         isEntering={isEntering}
         error={authError}
         pendingInviteChannel={pendingInvite?.channelId ?? null}
+        onNavigateLegal={handleNavigateLegal}
       />
     );
   }
@@ -1191,6 +1219,7 @@ export default function App() {
             onSearchChange={setSearchQuery}
             onOpenWipeModal={() => setShowWipeModal(true)}
             onOpenTipModal={() => setShowTipModal(true)}
+            onNavigateLegal={handleNavigateLegal}
           />
           <UnifiedFeed
             conversations={conversations}

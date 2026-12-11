@@ -11,6 +11,7 @@ interface MinimalHeaderProps {
   onSearchChange: (q: string) => void;
   onOpenWipeModal: () => void;
   onOpenTipModal: () => void;
+  onNavigateLegal: (doc: 'privacy' | 'terms' | 'safety') => void;
 }
 
 export const MinimalHeader: React.FC<MinimalHeaderProps> = ({
@@ -19,6 +20,7 @@ export const MinimalHeader: React.FC<MinimalHeaderProps> = ({
   onSearchChange,
   onOpenWipeModal,
   onOpenTipModal,
+  onNavigateLegal,
 }) => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -118,6 +120,42 @@ export const MinimalHeader: React.FC<MinimalHeaderProps> = ({
                   >
                     <Flame className="w-3.5 h-3.5" />
                     <span>Wipe All Data</span>
+                  </button>
+                </div>
+
+                {/* Legal & Transparency Links */}
+                <div className="pt-2 flex items-center justify-around text-[11px] text-[#8E8E93]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onNavigateLegal('privacy');
+                    }}
+                    className="border-none outline-none hover:text-[#FFFFFF] cursor-pointer"
+                  >
+                    Privacy
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onNavigateLegal('terms');
+                    }}
+                    className="border-none outline-none hover:text-[#FFFFFF] cursor-pointer"
+                  >
+                    Terms
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onNavigateLegal('safety');
+                    }}
+                    className="border-none outline-none hover:text-[#FFFFFF] cursor-pointer"
+                  >
+                    Safety
                   </button>
                 </div>
               </div>

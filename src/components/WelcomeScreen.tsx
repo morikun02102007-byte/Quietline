@@ -8,6 +8,7 @@ interface WelcomeScreenProps {
   isEntering?: boolean;
   error?: string | null;
   pendingInviteChannel?: string | null;
+  onNavigateLegal: (doc: 'privacy' | 'terms' | 'safety') => void;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({

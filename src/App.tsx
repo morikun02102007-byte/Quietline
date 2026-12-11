@@ -1152,6 +1152,19 @@ export default function App() {
     await wipeAndSignOut();
   };
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const path = window.location.pathname;
+      if (path === '/privacy') setLegalDoc('privacy');
+      else if (path === '/terms') setLegalDoc('terms');
+      else if (path === '/safety') setLegalDoc('safety');
+      else setLegalDoc(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const handleNavigateLegal = (doc: LegalDocType) => {
     setLegalDoc(doc);
     if (typeof window !== 'undefined') {
@@ -1167,7 +1180,13 @@ export default function App() {
   };
 
   if (legalDoc) {
-    return <LegalView docType={legalDoc} onBack={handleCloseLegal} />;
+    return (
+      <LegalView
+        docType={legalDoc}
+        onBack={handleCloseLegal}
+        onSwitchDoc={handleNavigateLegal}
+      />
+    );
   }
 
   if (!isReady) {

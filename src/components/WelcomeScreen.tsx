@@ -16,6 +16,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   isEntering = false,
   error = null,
   pendingInviteChannel = null,
+  onNavigateLegal,
 }) => {
   const [alias, setAlias] = useState('');
 
@@ -97,8 +98,35 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         </form>
       </main>
 
-      <footer className="w-full max-w-xl mx-auto text-center text-xs text-[#8E8E93] pb-2">
-        Early Access · 100% Free · All features unlocked
+      <footer className="w-full max-w-xl mx-auto text-center space-y-2 pb-2">
+        <p className="text-xs text-[#8E8E93]">
+          Early Access · 100% Free · All features unlocked
+        </p>
+        <div className="flex items-center justify-center gap-3 text-[11px] text-[#8E8E93]">
+          <button
+            type="button"
+            onClick={() => onNavigateLegal('privacy')}
+            className="border-none outline-none hover:text-[#FFFFFF] transition-colors cursor-pointer"
+          >
+            Privacy
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onNavigateLegal('terms')}
+            className="border-none outline-none hover:text-[#FFFFFF] transition-colors cursor-pointer"
+          >
+            Terms
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onNavigateLegal('safety')}
+            className="border-none outline-none hover:text-[#FFFFFF] transition-colors cursor-pointer"
+          >
+            Safety
+          </button>
+        </div>
       </footer>
     </div>
   );

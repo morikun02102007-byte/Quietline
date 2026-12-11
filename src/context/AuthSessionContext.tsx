@@ -9,6 +9,9 @@ export interface RuntimeConfig {
   clerkPublishableKey: string | null;
   agoraConfigured: boolean;
   agoraAppId: string | null;
+  cometChatConfigured: boolean;
+  cometChatAppId: string | null;
+  cometChatRegion: string | null;
 }
 
 interface AuthSessionContextValue {
@@ -323,10 +326,15 @@ const ClerkAuthBridge: React.FC<{
   );
 
   const wipeAndSignOut = useCallback(async () => {
+    const activeUid = session?.sessionCode;
     try {
       await fetch('/api/auth/wipe', {
         method: 'POST',
-        headers: { 'X-Requested-With': 'Quietline' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Quietline',
+        },
+        body: JSON.stringify({ uid: activeUid, sessionId: activeUid }),
       });
     } catch {
       // Ignore network failure during local wipe
@@ -340,7 +348,7 @@ const ClerkAuthBridge: React.FC<{
         // Ignore signOut failure
       }
     }
-  }, [clerk, isSignedIn]);
+  }, [clerk, isSignedIn, session?.sessionCode]);
 
   return (
     <AuthSessionContext.Provider
@@ -413,17 +421,22 @@ const LocalAuthBridge: React.FC<{
   );
 
   const wipeAndSignOut = useCallback(async () => {
+    const activeUid = session?.sessionCode;
     try {
       await fetch('/api/auth/wipe', {
         method: 'POST',
-        headers: { 'X-Requested-With': 'Quietline' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Quietline',
+        },
+        body: JSON.stringify({ uid: activeUid, sessionId: activeUid }),
       });
     } catch {
       // Ignore network failure during local wipe
     }
     writeStoredLocalSession(null);
     setSession(null);
-  }, []);
+  }, [session?.sessionCode]);
 
   return (
     <AuthSessionContext.Provider
@@ -451,11 +464,23 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
     (import.meta.env.NEXT_PUBLIC_AGORA_APP_ID as string | undefined) ||
     (import.meta.env.VITE_AGORA_APP_ID as string | undefined) ||
     '';
+  const envCometAppId =
+    (import.meta.env.NEXT_PUBLIC_COMETCHAT_APP_ID as string | undefined) ||
+    (import.meta.env.VITE_COMETCHAT_APP_ID as string | undefined) ||
+    '';
+  const envCometRegion =
+    (import.meta.env.NEXT_PUBLIC_COMETCHAT_REGION as string | undefined) ||
+    (import.meta.env.VITE_COMETCHAT_REGION as string | undefined) ||
+    '';
 
   const validEnvClerkKey =
     envClerkKey && !envClerkKey.includes('your_clerk_') ? envClerkKey.trim() : null;
   const validEnvAgoraId =
     envAgoraAppId && !envAgoraAppId.includes('your_') ? envAgoraAppId.trim() : null;
+  const validEnvCometAppId =
+    envCometAppId && !envCometAppId.includes('your_') ? envCometAppId.trim() : null;
+  const validEnvCometRegion =
+    envCometRegion && !envCometRegion.includes('your_') ? envCometRegion.trim().toLowerCase() : null;
 
   const [config, setConfig] = useState<RuntimeConfig>({
     loaded: false,
@@ -463,6 +488,9 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
     clerkPublishableKey: validEnvClerkKey,
     agoraConfigured: Boolean(validEnvAgoraId),
     agoraAppId: validEnvAgoraId,
+    cometChatConfigured: Boolean(validEnvCometAppId && validEnvCometRegion),
+    cometChatAppId: validEnvCometAppId,
+    cometChatRegion: validEnvCometRegion,
   });
 
   useEffect(() => {
@@ -480,6 +508,11 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
           clerkPublishableKey: data.clerkPublishableKey || validEnvClerkKey,
           agoraConfigured: Boolean(data.agoraConfigured),
           agoraAppId: data.agoraAppId || validEnvAgoraId,
+          cometChatConfigured: Boolean(
+            data.cometChatConfigured || (validEnvCometAppId && validEnvCometRegion)
+          ),
+          cometChatAppId: data.cometChatAppId || validEnvCometAppId,
+          cometChatRegion: data.cometChatRegion || validEnvCometRegion,
         });
       })
       .catch(() => {
@@ -492,7 +525,7 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => {
       active = false;
     };
-  }, [validEnvClerkKey, validEnvAgoraId]);
+  }, [validEnvClerkKey, validEnvAgoraId, validEnvCometAppId, validEnvCometRegion]);
 
   if (!config.loaded) {
     return (

@@ -26,8 +26,12 @@ import {
   getTimerDurationMs,
 } from './data/mockHumanData';
 import { agoraRtcService } from './services/agoraRtc';
-import { agoraRtmService, type RtmPresenceSummary, type RtmWirePayload } from './services/agoraRtm';
 import { sanitizeChannelId } from './services/agoraTokens';
+import {
+  cometChatService,
+  sanitizeCometId,
+  type CometChatIncomingSignal,
+} from './services/cometChat';
 import { checkSafetyRate, submitSafetyReport } from './services/safetyService';
 import type {
   Conversation,
@@ -63,6 +67,17 @@ function slugMoodTag(tag: MoodTag): string {
   return tag.replace('#', '').toLowerCase();
 }
 
+function isCometGroupTarget(kind: ConversationKind, targetId: string): boolean {
+  if (kind !== 'direct') return true;
+  return (
+    targetId.startsWith('ql-inv-') ||
+    targetId.startsWith('ql-pair-') ||
+    targetId.startsWith('ql-mood-') ||
+    targetId.startsWith('ql-grp-') ||
+    targetId.startsWith('ql-comm-')
+  );
+}
+
 export default function App() {
   const {
     config,
@@ -83,7 +98,7 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [now, setNow] = useState(() => Date.now());
-  const [rtmConnected, setRtmConnected] = useState(false);
+  const [cometConnected, setCometConnected] = useState(false);
 
   const [voiceCall, setVoiceCall] = useState<VoiceCallState>({
     active: false,
@@ -122,12 +137,17 @@ export default function App() {
 
   const pendingTimeoutsRef = useRef<number[]>([]);
   const activeConvIdRef = useRef<string | null>(null);
+  const conversationsRef = useRef<Conversation[]>(conversations);
   const sessionRef = useRef(session);
   const moodQueueRef = useRef<{ tag: MoodTag; lobbyChannel: string } | null>(null);
 
   useEffect(() => {
     activeConvIdRef.current = activeConversationId;
   }, [activeConversationId]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -137,25 +157,38 @@ export default function App() {
     document.documentElement.classList.add('dark');
   }, []);
 
-  // 1s live timer for disappearing messages
+  // 1s live timer for disappearing messages (+ CometChat.deleteMessage purge on expiration)
   useEffect(() => {
     const id = window.setInterval(() => {
       const ts = Date.now();
       setNow(ts);
-      setConversations((prev) => {
-        let changed = false;
-        const next = prev.map((conv) => {
-          const filtered = conv.messages.filter(
-            (m) => m.expiresAt === null || m.expiresAt > ts
-          );
-          if (filtered.length !== conv.messages.length) {
-            changed = true;
-            return { ...conv, messages: filtered };
+
+      const expiredIds: string[] = [];
+      for (const conv of conversationsRef.current) {
+        for (const m of conv.messages) {
+          if (m.sender !== 'system' && m.expiresAt !== null && m.expiresAt <= ts) {
+            expiredIds.push(m.id);
           }
-          return conv;
-        });
-        return changed ? next : prev;
-      });
+        }
+      }
+
+      if (expiredIds.length > 0) {
+        if (cometChatService.connected) {
+          for (const msgId of expiredIds) {
+            void cometChatService.deleteMessage(msgId);
+          }
+        }
+        setConversations((prev) =>
+          prev.map((conv) => {
+            const filtered = conv.messages.filter(
+              (m) => m.expiresAt === null || m.expiresAt > ts
+            );
+            return filtered.length !== conv.messages.length
+              ? { ...conv, messages: filtered }
+              : conv;
+          })
+        );
+      }
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -164,7 +197,7 @@ export default function App() {
     return () => {
       pendingTimeoutsRef.current.forEach((t) => window.clearTimeout(t));
       void agoraRtcService.leaveVoiceCall();
-      void agoraRtmService.disconnect();
+      void cometChatService.disconnect();
     };
   }, []);
 
@@ -178,12 +211,13 @@ export default function App() {
       systemNotice: string;
       isLiveChannel: boolean;
     }): Promise<Conversation> => {
-      const safeChannel = sanitizeChannelId(opts.channelId);
+      const safeChannel = sanitizeCometId(opts.channelId);
+      const isGroup = isCometGroupTarget(opts.kind, safeChannel);
       let resolvedConv: Conversation | null = null;
 
       setConversations((prev) => {
         const existing = prev.find(
-          (c) => (c.channelId || c.id) === safeChannel
+          (c) => sanitizeCometId(c.channelId || c.id) === safeChannel
         );
         if (existing) {
           resolvedConv = existing;
@@ -226,21 +260,36 @@ export default function App() {
         return [created, ...prev];
       });
 
-      if (agoraRtmService.connected) {
-        const summary = await agoraRtmService.subscribeChannel(safeChannel);
-        if (summary) {
+      if (cometChatService.connected) {
+        if (isGroup) {
+          const counts = await cometChatService.createOrJoinGroup(
+            safeChannel,
+            opts.peerAlias,
+            true
+          );
+          if (counts) {
+            setConversations((prev) =>
+              prev.map((c) =>
+                sanitizeCometId(c.channelId || c.id) === safeChannel
+                  ? {
+                      ...c,
+                      memberCount: counts.memberCount,
+                      onlineCount: counts.onlineCount,
+                    }
+                  : c
+              )
+            );
+          }
+        }
+        const history = await cometChatService.fetchMessages(safeChannel, isGroup, opts.timer);
+        if (history.length > 0) {
           setConversations((prev) =>
             prev.map((c) => {
-              if ((c.channelId || c.id) !== safeChannel) return c;
-              if (c.kind === 'direct') {
-                return { ...c, isOnline: summary.onlineCount > 1 || c.isOnline };
-              }
-              return {
-                ...c,
-                onlineCount: summary.onlineCount,
-                memberCount: Math.max(c.memberCount ?? 1, summary.onlineCount),
-                members: summary.memberAliases,
-              };
+              if (sanitizeCometId(c.channelId || c.id) !== safeChannel) return c;
+              const existingIds = new Set(c.messages.map((m) => m.id));
+              const merged = [...c.messages, ...history.filter((h) => !existingIds.has(h.id))];
+              merged.sort((a, b) => a.createdAt - b.createdAt);
+              return { ...c, messages: merged };
             })
           );
         }
@@ -252,122 +301,227 @@ export default function App() {
     []
   );
 
-  // Wire Agora RTM global listeners & connect when session starts
+  // Wire CometChat global listeners & log in ephemerally when session starts
   useEffect(() => {
     if (!session) {
-      setRtmConnected(false);
-      void agoraRtmService.disconnect();
+      setCometConnected(false);
+      void cometChatService.disconnect();
       return;
     }
 
-    agoraRtmService.setListeners({
+    cometChatService.setListeners({
       onConnectionChange: (connected) => {
-        setRtmConnected(connected);
+        setCometConnected(connected);
       },
-      onPresenceChange: (summary: RtmPresenceSummary) => {
+      onUserPresenceChange: (uid, online) => {
+        const safeUid = sanitizeCometId(uid);
         setConversations((prev) =>
           prev.map((c) => {
-            const ch = sanitizeChannelId(c.channelId || c.id);
-            if (ch !== summary.channelName) return c;
-            if (c.kind === 'direct') {
-              const remoteAliases = summary.memberAliases.filter((a) => a !== 'You');
-              return {
-                ...c,
-                isOnline: summary.onlineCount > 1,
-                peerAlias:
-                  remoteAliases[0] &&
-                  (c.peerAlias.startsWith('Private ') || c.peerAlias.startsWith('Waiting in '))
-                    ? remoteAliases[0]
-                    : c.peerAlias,
-              };
-            }
+            if (c.kind !== 'direct') return c;
+            const target = sanitizeCometId(c.channelId || c.id);
+            return target === safeUid ? { ...c, isOnline: online } : c;
+          })
+        );
+      },
+      onGroupCountChange: (guid, memberCount, onlineCount) => {
+        const safeGuid = sanitizeCometId(guid);
+        setConversations((prev) =>
+          prev.map((c) => {
+            if (sanitizeCometId(c.channelId || c.id) !== safeGuid) return c;
             return {
               ...c,
-              onlineCount: summary.onlineCount,
-              memberCount: Math.max(c.memberCount ?? 1, summary.onlineCount),
-              members:
-                summary.memberAliases.length > 0 ? summary.memberAliases : c.members,
+              memberCount: Math.max(1, memberCount),
+              onlineCount: onlineCount ?? c.onlineCount ?? 1,
             };
           })
         );
       },
-      onMessage: (channelName: string, publisher: string, payload: RtmWirePayload) => {
-        // Handle Mood Room matchmaking handoff
-        if (payload.type === 'mood_seek' && moodQueueRef.current?.lobbyChannel === channelName) {
-          const mySession = sessionRef.current;
-          if (!mySession || publisher === mySession.sessionCode) return;
-          // Deterministic tie-breaker so only one peer creates the pair channel
-          if (mySession.sessionCode < publisher) {
-            const pairChannel = sanitizeChannelId(
-              `ql-pair-${slugMoodTag(payload.mood)}-${Date.now().toString(36)}`
+      onTypingChange: (targetId, _isGroup, isTyping) => {
+        const safeTarget = sanitizeCometId(targetId);
+        setConversations((prev) =>
+          prev.map((c) =>
+            sanitizeCometId(c.channelId || c.id) === safeTarget ? { ...c, isTyping } : c
+          )
+        );
+      },
+      onMessageDeleted: (messageId) => {
+        setConversations((prev) =>
+          prev.map((c) => {
+            const filtered = c.messages.filter((m) => m.id !== messageId);
+            return filtered.length !== c.messages.length ? { ...c, messages: filtered } : c;
+          })
+        );
+      },
+      onTextMessage: ({
+        targetId,
+        isGroup,
+        senderAlias,
+        messageId,
+        text,
+        timer,
+        sentAt,
+      }) => {
+        const safeTarget = sanitizeCometId(targetId);
+        const receivedAt = sentAt || Date.now();
+
+        setConversations((prev) => {
+          const existingIdx = prev.findIndex(
+            (c) => sanitizeCometId(c.channelId || c.id) === safeTarget
+          );
+
+          if (existingIdx === -1) {
+            const activeTimer: DisappearTimer = timer || '5m';
+            const durationMs = getTimerDurationMs(activeTimer);
+            const isOpen = activeConvIdRef.current === safeTarget;
+            const createdConv: Conversation = {
+              id: safeTarget,
+              channelId: safeTarget,
+              isLiveChannel: true,
+              kind: isGroup ? (safeTarget.startsWith('ql-comm-') ? 'community' : 'group') : 'direct',
+              peerAlias: senderAlias,
+              memberCount: isGroup ? 2 : undefined,
+              onlineCount: isGroup ? 2 : undefined,
+              members: isGroup ? ['You', senderAlias] : undefined,
+              avatarSeed: `${senderAlias}-${safeTarget}`,
+              safetyHash: generateSafetyHash(),
+              safetyNumbers: generateSafetyBlocks(),
+              isVerified: false,
+              isOnline: true,
+              isTyping: false,
+              unreadCount: isOpen ? 0 : 1,
+              timer: activeTimer,
+              sourceLabel: isGroup ? 'Live Room' : '1-on-1 Direct',
+              lastActivityAt: receivedAt,
+              messages: [
+                {
+                  id: messageId,
+                  sender: 'peer',
+                  senderLabel: isGroup ? senderAlias : undefined,
+                  text,
+                  createdAt: receivedAt,
+                  expiresAt: durationMs ? Date.now() + durationMs : null,
+                  reactions: [],
+                },
+              ],
+              replyScript: [],
+              replyCursor: 0,
+            };
+            return [createdConv, ...prev];
+          }
+
+          return prev.map((c) => {
+            if (sanitizeCometId(c.channelId || c.id) !== safeTarget) return c;
+            if (c.messages.some((m) => m.id === messageId)) return c;
+
+            const activeTimer = timer || c.timer;
+            const durationMs = getTimerDurationMs(activeTimer);
+            const incomingMsg: Message = {
+              id: messageId,
+              sender: 'peer',
+              senderLabel: c.kind === 'direct' ? undefined : senderAlias,
+              text,
+              createdAt: receivedAt,
+              expiresAt: durationMs ? Date.now() + durationMs : null,
+              reactions: [],
+            };
+            const isOpen = activeConvIdRef.current === c.id;
+
+            return {
+              ...c,
+              isLiveChannel: true,
+              isTyping: false,
+              isOnline: true,
+              peerAlias:
+                c.kind === 'direct' &&
+                (c.peerAlias.startsWith('Private ') || c.peerAlias.startsWith('Waiting in '))
+                  ? senderAlias
+                  : c.peerAlias,
+              unreadCount: isOpen ? 0 : c.unreadCount + 1,
+              lastActivityAt: receivedAt,
+              messages: [...c.messages, incomingMsg],
+            };
+          });
+        });
+      },
+      onCustomSignal: (signal: CometChatIncomingSignal) => {
+        const mySession = sessionRef.current;
+        const safeTarget = sanitizeCometId(signal.targetId);
+
+        if (signal.type === 'mood_seek' && moodQueueRef.current?.lobbyChannel === safeTarget) {
+          if (!mySession || signal.senderId === sanitizeCometId(mySession.sessionCode)) return;
+          const myUid = sanitizeCometId(mySession.sessionCode);
+          if (myUid < signal.senderId) {
+            const mood = (signal.data.mood as MoodTag) || moodQueueRef.current.tag;
+            const pairChannel = sanitizeCometId(
+              `ql-pair-${slugMoodTag(mood)}-${Date.now().toString(36)}`
             );
             const lobby = moodQueueRef.current.lobbyChannel;
             moodQueueRef.current = null;
-            void agoraRtmService.publish(lobby, {
-              type: 'mood_pair',
-              targetUid: publisher,
+            void cometChatService.sendCustomSignal(lobby, true, 'mood_pair', {
+              targetUid: signal.senderId,
               channelId: pairChannel,
               peerAlias: mySession.alias,
-              mood: payload.mood,
+              mood,
             });
-            void agoraRtmService.unsubscribeChannel(lobby);
+            void cometChatService.leaveGroup(lobby);
             void openOrJoinChannelConversation({
               channelId: pairChannel,
               kind: 'direct',
-              peerAlias: payload.senderAlias || `Peer-${publisher.slice(-4)}`,
+              peerAlias: signal.senderAlias || `Peer-${signal.senderId.slice(-4)}`,
               timer: '5m',
-              sourceLabel: payload.mood,
-              systemNotice: `Matched live with ${payload.senderAlias} in ${payload.mood} · 100% Human`,
+              sourceLabel: mood,
+              systemNotice: `Matched live with ${signal.senderAlias} in ${mood} · 100% Human`,
               isLiveChannel: true,
             });
           }
           return;
         }
 
-        if (payload.type === 'mood_pair') {
-          const mySession = sessionRef.current;
-          if (!mySession || payload.targetUid !== mySession.sessionCode) return;
+        if (signal.type === 'mood_pair') {
+          if (!mySession) return;
+          const myUid = sanitizeCometId(mySession.sessionCode);
+          if (signal.data.targetUid !== myUid) return;
           const lobby = moodQueueRef.current?.lobbyChannel;
           moodQueueRef.current = null;
           if (lobby) {
-            void agoraRtmService.unsubscribeChannel(lobby);
+            void cometChatService.leaveGroup(lobby);
           }
-          void openOrJoinChannelConversation({
-            channelId: payload.channelId,
-            kind: 'direct',
-            peerAlias: payload.peerAlias,
-            timer: '5m',
-            sourceLabel: payload.mood,
-            systemNotice: `Matched live with ${payload.peerAlias} in ${payload.mood} · 100% Human`,
-            isLiveChannel: true,
-          });
+          const pairChannel = String(signal.data.channelId || '');
+          const mood = (signal.data.mood as MoodTag) || '#JustTalk';
+          const peerAlias = String(signal.data.peerAlias || signal.senderAlias || 'Peer');
+          if (pairChannel) {
+            void openOrJoinChannelConversation({
+              channelId: pairChannel,
+              kind: 'direct',
+              peerAlias,
+              timer: '5m',
+              sourceLabel: mood,
+              systemNotice: `Matched live with ${peerAlias} in ${mood} · 100% Human`,
+              isLiveChannel: true,
+            });
+          }
           return;
         }
 
-        // Standard conversation channel events
         const receivedAt = Date.now();
         setConversations((prev) =>
           prev.map((c) => {
-            const ch = sanitizeChannelId(c.channelId || c.id);
-            if (ch !== channelName) return c;
+            if (sanitizeCometId(c.channelId || c.id) !== safeTarget) return c;
 
-            if (payload.type === 'typing') {
-              return { ...c, isTyping: payload.isTyping };
-            }
-
-            if (payload.type === 'timer') {
-              const durationMs = getTimerDurationMs(payload.timer);
+            if (signal.type === 'timer') {
+              const nextTimer = (signal.data.timer as DisappearTimer) || c.timer;
+              const durationMs = getTimerDurationMs(nextTimer);
               const notice: Message = {
                 id: `sys-${receivedAt}`,
                 sender: 'system',
-                text: `${payload.senderAlias} set disappearing messages to ${payload.timer}`,
+                text: `${signal.senderAlias} set disappearing messages to ${nextTimer}`,
                 createdAt: receivedAt,
                 expiresAt: null,
                 reactions: [],
               };
               return {
                 ...c,
-                timer: payload.timer,
+                timer: nextTimer,
                 messages: [
                   ...c.messages.map((m) =>
                     m.sender === 'system'
@@ -379,14 +533,14 @@ export default function App() {
               };
             }
 
-            if (payload.type === 'wipe') {
+            if (signal.type === 'wipe') {
               return {
                 ...c,
                 messages: [
                   {
                     id: `sys-wipe-${receivedAt}`,
                     sender: 'system',
-                    text: `${payload.senderAlias} wiped the conversation history`,
+                    text: `${signal.senderAlias} wiped the conversation history`,
                     createdAt: receivedAt,
                     expiresAt: null,
                     reactions: [],
@@ -395,11 +549,13 @@ export default function App() {
               };
             }
 
-            if (payload.type === 'block') {
+            if (signal.type === 'block') {
               if (activeConvIdRef.current === c.id) {
                 setActiveConversationId(null);
               }
-              void agoraRtmService.unsubscribeChannel(ch);
+              if (isCometGroupTarget(c.kind, safeTarget)) {
+                void cometChatService.leaveGroup(safeTarget);
+              }
               return {
                 ...c,
                 isOnline: false,
@@ -416,67 +572,6 @@ export default function App() {
               };
             }
 
-            if (payload.type === 'reaction') {
-              return {
-                ...c,
-                messages: c.messages.map((m) => {
-                  if (m.id !== payload.messageId) return m;
-                  const existing = m.reactions.find((r) => r.emoji === payload.emoji);
-                  if (!existing && payload.delta > 0) {
-                    return {
-                      ...m,
-                      reactions: [
-                        ...m.reactions,
-                        { emoji: payload.emoji, count: 1, reactedByMe: false },
-                      ],
-                    };
-                  }
-                  if (!existing) return m;
-                  const nextCount = existing.count + payload.delta;
-                  return {
-                    ...m,
-                    reactions:
-                      nextCount <= 0
-                        ? m.reactions.filter((r) => r.emoji !== payload.emoji)
-                        : m.reactions.map((r) =>
-                            r.emoji === payload.emoji ? { ...r, count: nextCount } : r
-                          ),
-                  };
-                }),
-              };
-            }
-
-            if (payload.type === 'chat') {
-              if (c.messages.some((m) => m.id === payload.messageId)) {
-                return c;
-              }
-              const activeTimer = payload.timer || c.timer;
-              const durationMs = getTimerDurationMs(activeTimer);
-              const incomingMsg: Message = {
-                id: payload.messageId,
-                sender: 'peer',
-                senderLabel: c.kind === 'direct' ? undefined : payload.senderAlias,
-                text: payload.text,
-                createdAt: payload.sentAt || receivedAt,
-                expiresAt: durationMs ? receivedAt + durationMs : null,
-                reactions: [],
-              };
-              const isOpen = activeConvIdRef.current === c.id;
-              return {
-                ...c,
-                isTyping: false,
-                isOnline: true,
-                peerAlias:
-                  c.kind === 'direct' &&
-                  (c.peerAlias.startsWith('Private ') || c.peerAlias.startsWith('Waiting in '))
-                    ? payload.senderAlias
-                    : c.peerAlias,
-                unreadCount: isOpen ? 0 : c.unreadCount + 1,
-                lastActivityAt: receivedAt,
-                messages: [...c.messages, incomingMsg],
-              };
-            }
-
             return c;
           })
         );
@@ -484,24 +579,28 @@ export default function App() {
     });
 
     let cancelled = false;
-    agoraRtmService.connect(session.sessionCode, session.alias).then(async (ok) => {
+    cometChatService.connect(session.sessionCode, session.alias).then(async (ok) => {
       if (cancelled || !ok) return;
-      setRtmConnected(true);
-      // Subscribe active feed channels
-      const currentChannels = conversations.map((c) => sanitizeChannelId(c.channelId || c.id));
-      for (const ch of currentChannels) {
-        await agoraRtmService.subscribeChannel(ch);
-      }
+      setCometConnected(true);
+      const liveList = await cometChatService.fetchConversations();
+      if (cancelled || liveList.length === 0) return;
+
+      setConversations((prev) => {
+        const existingIds = new Set(prev.map((c) => sanitizeCometId(c.channelId || c.id)));
+        const fresh = liveList.filter(
+          (item) => !existingIds.has(sanitizeCometId(item.channelId || item.id))
+        );
+        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+      });
     });
 
     return () => {
       cancelled = true;
     };
     // Only reconnect when session identity changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.sessionCode]);
+  }, [session?.sessionCode, session?.alias, openOrJoinChannelConversation]);
 
-  // Auto-join /?invite=channelId once authenticated
+  // Auto-join /?invite=uid|channelId once authenticated
   useEffect(() => {
     if (!session || !pendingInvite) return;
     const invite = pendingInvite;
@@ -514,16 +613,21 @@ export default function App() {
     const defaultName =
       invite.name ||
       (invite.kind === 'direct'
-        ? `Private ${invite.channelId.slice(-4)}`
+        ? `Peer ${invite.channelId.slice(-4)}`
         : `Channel ${invite.channelId.slice(-4)}`);
+
+    const isDirectUserThread =
+      invite.kind === 'direct' && !invite.channelId.startsWith('ql-inv-');
 
     void openOrJoinChannelConversation({
       channelId: invite.channelId,
       kind: invite.kind,
       peerAlias: defaultName,
       timer: '5m',
-      sourceLabel: 'Invite Link',
-      systemNotice: `Joined private Agora channel (${invite.channelId}) · 100% Human`,
+      sourceLabel: isDirectUserThread ? '1-on-1 Invite' : 'Invite Link',
+      systemNotice: isDirectUserThread
+        ? `Connected 1-on-1 direct chat with ${defaultName} · 100% Human`
+        : `Joined private room (${invite.channelId}) · 100% Human`,
       isLiveChannel: true,
     });
   }, [session, pendingInvite, openOrJoinChannelConversation]);
@@ -558,8 +662,35 @@ export default function App() {
       prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c))
     );
     const target = conversations.find((c) => c.id === id);
-    if (target && agoraRtmService.connected) {
-      void agoraRtmService.subscribeChannel(target.channelId || target.id);
+    if (target && cometChatService.connected) {
+      const targetId = sanitizeCometId(target.channelId || target.id);
+      const isGrp = isCometGroupTarget(target.kind, targetId);
+      if (isGrp) {
+        void cometChatService.fetchGroupCounts(targetId).then((counts) => {
+          if (!counts) return;
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === id
+                ? { ...c, memberCount: counts.memberCount, onlineCount: counts.onlineCount }
+                : c
+            )
+          );
+        });
+      }
+      if (target.isLiveChannel) {
+        void cometChatService.fetchMessages(targetId, isGrp, target.timer).then((history) => {
+          if (history.length === 0) return;
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== id) return c;
+              const existingIds = new Set(c.messages.map((m) => m.id));
+              const merged = [...c.messages, ...history.filter((h) => !existingIds.has(h.id))];
+              merged.sort((a, b) => a.createdAt - b.createdAt);
+              return { ...c, messages: merged };
+            })
+          );
+        });
+      }
     }
   };
 
@@ -613,7 +744,7 @@ export default function App() {
 
   const handleSendMessage = (conversationId: string, text: string) => {
     const sentAt = Date.now();
-    const messageId = `msg-${sentAt}-${Math.random().toString(36).slice(2, 6)}`;
+    const tempId = `msg-${sentAt}-${Math.random().toString(36).slice(2, 6)}`;
     const targetConv = conversations.find((c) => c.id === conversationId);
 
     setConversations((prev) =>
@@ -621,7 +752,7 @@ export default function App() {
         if (c.id !== conversationId) return c;
         const durationMs = getTimerDurationMs(c.timer);
         const newMsg: Message = {
-          id: messageId,
+          id: tempId,
           sender: 'me',
           text,
           createdAt: sentAt,
@@ -636,31 +767,36 @@ export default function App() {
       })
     );
 
-    if (targetConv && session && agoraRtmService.connected) {
-      const ch = sanitizeChannelId(targetConv.channelId || targetConv.id);
-      void agoraRtmService.publish(ch, {
-        type: 'chat',
-        messageId,
-        senderAlias: session.alias,
-        text,
-        timer: targetConv.timer,
-        sentAt,
-      });
+    if (targetConv && session && cometChatService.connected && targetConv.isLiveChannel) {
+      const targetId = sanitizeCometId(targetConv.channelId || targetConv.id);
+      const isGrp = isCometGroupTarget(targetConv.kind, targetId);
+      void cometChatService
+        .sendTextMessage(targetId, isGrp, text, targetConv.timer)
+        .then((realId) => {
+          if (!realId) return;
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === conversationId
+                ? {
+                    ...c,
+                    messages: c.messages.map((m) => (m.id === tempId ? { ...m, id: realId } : m)),
+                  }
+                : c
+            )
+          );
+        });
     } else if (targetConv && !targetConv.isLiveChannel && targetConv.replyScript.length > 0) {
       scheduleDemoPeerReply(conversationId);
     }
   };
 
   const handleTypingActivity = (conversationId: string, isTyping: boolean) => {
-    if (!session || !agoraRtmService.connected) return;
+    if (!session || !cometChatService.connected) return;
     const targetConv = conversations.find((c) => c.id === conversationId);
-    if (!targetConv) return;
-    const ch = sanitizeChannelId(targetConv.channelId || targetConv.id);
-    void agoraRtmService.publish(ch, {
-      type: 'typing',
-      senderAlias: session.alias,
-      isTyping,
-    });
+    if (!targetConv || !targetConv.isLiveChannel) return;
+    const targetId = sanitizeCometId(targetConv.channelId || targetConv.id);
+    const isGrp = isCometGroupTarget(targetConv.kind, targetId);
+    cometChatService.sendTyping(targetId, isGrp, isTyping);
   };
 
   const handleChangeTimer = (conversationId: string, timer: DisappearTimer) => {
@@ -702,12 +838,10 @@ export default function App() {
       })
     );
 
-    if (targetConv && session && agoraRtmService.connected) {
-      void agoraRtmService.publish(sanitizeChannelId(targetConv.channelId || targetConv.id), {
-        type: 'timer',
-        senderAlias: session.alias,
-        timer,
-      });
+    if (targetConv && session && cometChatService.connected && targetConv.isLiveChannel) {
+      const targetId = sanitizeCometId(targetConv.channelId || targetConv.id);
+      const isGrp = isCometGroupTarget(targetConv.kind, targetId);
+      void cometChatService.sendCustomSignal(targetId, isGrp, 'timer', { timer });
     }
   };
 
@@ -727,14 +861,12 @@ export default function App() {
         remoteConnected: false,
       });
     }
-    if (target) {
-      const ch = sanitizeChannelId(target.channelId || target.id);
-      if (session && agoraRtmService.connected) {
-        void agoraRtmService.publish(ch, {
-          type: 'wipe',
-          senderAlias: session.alias,
-        });
-        void agoraRtmService.unsubscribeChannel(ch);
+    if (target && session && cometChatService.connected && target.isLiveChannel) {
+      const targetId = sanitizeCometId(target.channelId || target.id);
+      const isGrp = isCometGroupTarget(target.kind, targetId);
+      void cometChatService.sendCustomSignal(targetId, isGrp, 'wipe', {});
+      if (isGrp) {
+        void cometChatService.leaveGroup(targetId);
       }
     }
     setConversations((prev) => prev.filter((c) => c.id !== conversationId));
@@ -759,14 +891,12 @@ export default function App() {
         remoteConnected: false,
       });
     }
-    if (target) {
-      const ch = sanitizeChannelId(target.channelId || target.id);
-      if (session && agoraRtmService.connected) {
-        await agoraRtmService.publish(ch, {
-          type: 'block',
-          senderAlias: session.alias,
-        });
-        await agoraRtmService.unsubscribeChannel(ch);
+    if (target && session && cometChatService.connected && target.isLiveChannel) {
+      const targetId = sanitizeCometId(target.channelId || target.id);
+      const isGrp = isCometGroupTarget(target.kind, targetId);
+      await cometChatService.sendCustomSignal(targetId, isGrp, 'block', {});
+      if (isGrp) {
+        await cometChatService.leaveGroup(targetId);
       }
     }
     setConversations((prev) => prev.filter((c) => c.id !== conversationId));
@@ -776,17 +906,16 @@ export default function App() {
   };
 
   const handleCreateDirectChat = (peerAlias: string, timer: DisappearTimer) => {
-    const createdAt = Date.now();
-    const channelId = sanitizeChannelId(`ql-dm-${createdAt.toString(36)}`);
-    const isLive = rtmConnected || config.agoraConfigured;
+    const cleanInput = sanitizeCometId(peerAlias);
+    const isLive = cometConnected || config.cometChatConfigured;
 
     void openOrJoinChannelConversation({
-      channelId,
+      channelId: cleanInput,
       kind: 'direct',
       peerAlias,
       timer,
       sourceLabel: '1-on-1 Direct',
-      systemNotice: `Direct encrypted channel with ${peerAlias} · 100% Human`,
+      systemNotice: `Direct 1-on-1 chat with ${peerAlias} · 100% Human`,
       isLiveChannel: isLive,
     });
   };
@@ -797,12 +926,12 @@ export default function App() {
     timer: DisappearTimer
   ) => {
     const createdAt = Date.now();
-    const channelId = sanitizeChannelId(
+    const channelId = sanitizeCometId(
       `ql-grp-${groupName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${createdAt.toString(36)}`
     );
     const totalHumans = memberAliases.length + 1;
     const firstSpeaker = memberAliases[0] ?? 'Maren_04';
-    const isLive = rtmConnected || config.agoraConfigured;
+    const isLive = cometConnected || config.cometChatConfigured;
 
     const newGroup: Conversation = {
       id: channelId,
@@ -828,7 +957,7 @@ export default function App() {
           id: `sys-${createdAt}`,
           sender: 'system',
           text: isLive
-            ? `Live Agora group channel ready — share invite link from ••• menu to add peers`
+            ? `Live group created — share invite link from ••• menu to add peers`
             : `Encrypted group created with ${memberAliases.join(', ')}`,
           createdAt,
           expiresAt: null,
@@ -846,16 +975,25 @@ export default function App() {
 
     setConversations((prev) => [newGroup, ...prev]);
     setActiveConversationId(newGroup.id);
-    if (agoraRtmService.connected) {
-      void agoraRtmService.subscribeChannel(channelId);
+    if (cometChatService.connected) {
+      void cometChatService.createOrJoinGroup(channelId, groupName, true).then((counts) => {
+        if (!counts) return;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === channelId
+              ? { ...c, memberCount: counts.memberCount, onlineCount: counts.onlineCount }
+              : c
+          )
+        );
+      });
     }
   };
 
   const handleCreateCommunity = (topicName: string, description: string) => {
     const createdAt = Date.now();
     const slug = topicName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'topic';
-    const channelId = sanitizeChannelId(`ql-comm-${slug}-${createdAt.toString(36)}`);
-    const isLive = rtmConnected || config.agoraConfigured;
+    const channelId = sanitizeCometId(`ql-comm-${slug}-${createdAt.toString(36)}`);
+    const isLive = cometConnected || config.cometChatConfigured;
 
     const newCommunity: Conversation = {
       id: channelId,
@@ -897,8 +1035,17 @@ export default function App() {
 
     setConversations((prev) => [newCommunity, ...prev]);
     setActiveConversationId(newCommunity.id);
-    if (agoraRtmService.connected) {
-      void agoraRtmService.subscribeChannel(channelId);
+    if (cometChatService.connected) {
+      void cometChatService.createOrJoinGroup(channelId, topicName, true).then((counts) => {
+        if (!counts) return;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === channelId
+              ? { ...c, memberCount: counts.memberCount, onlineCount: counts.onlineCount }
+              : c
+          )
+        );
+      });
     }
   };
 
@@ -907,15 +1054,15 @@ export default function App() {
     if (!rate.allowed) {
       return;
     }
-    const safeChannel = sanitizeChannelId(channelId);
+    const safeChannel = sanitizeCometId(channelId);
     void openOrJoinChannelConversation({
       channelId: safeChannel,
       kind: 'direct',
       peerAlias: `Private ${safeChannel.slice(-4)}`,
       timer,
       sourceLabel: 'Invite Link',
-      systemNotice: `One-time invite channel ready (${safeChannel}) — waiting for your friend to open the link`,
-      isLiveChannel: rtmConnected || config.agoraConfigured,
+      systemNotice: `One-time invite room ready (${safeChannel}) — waiting for your friend to open the link`,
+      isLiveChannel: cometConnected || config.cometChatConfigured,
     });
   };
 
@@ -925,67 +1072,58 @@ export default function App() {
       throw new Error(rate.error);
     }
     const slug = slugMoodTag(tag);
-    const lobbyChannel = sanitizeChannelId(`ql-mood-${slug}`);
 
-    if (session && agoraRtmService.connected) {
-      moodQueueRef.current = { tag, lobbyChannel };
-      const presence = await agoraRtmService.subscribeChannel(lobbyChannel);
-      const otherPeerId = presence?.occupantIds.find((id) => id !== session.sessionCode);
+    if (session && cometChatService.connected) {
+      const lobbyInfo = await cometChatService.findOnlineMoodPeer(tag);
+      const lobbyGuid = lobbyInfo?.lobbyGuid || sanitizeCometId(`ql-mood-${slug}`);
+      moodQueueRef.current = { tag, lobbyChannel: lobbyGuid };
 
-      if (otherPeerId && session.sessionCode < otherPeerId) {
-        const pairChannel = sanitizeChannelId(`ql-pair-${slug}-${Date.now().toString(36)}`);
-        const peerIndex = presence?.occupantIds.indexOf(otherPeerId) ?? -1;
-        const peerAlias =
-          (peerIndex >= 0 ? presence?.memberAliases[peerIndex] : undefined) ||
-          `Peer-${otherPeerId.slice(-4)}`;
+      const myUid = sanitizeCometId(session.sessionCode);
+      if (lobbyInfo && lobbyInfo.uid && myUid < lobbyInfo.uid) {
+        const pairChannel = sanitizeCometId(`ql-pair-${slug}-${Date.now().toString(36)}`);
         moodQueueRef.current = null;
-        await agoraRtmService.publish(lobbyChannel, {
-          type: 'mood_pair',
-          targetUid: otherPeerId,
+        await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_pair', {
+          targetUid: lobbyInfo.uid,
           channelId: pairChannel,
           peerAlias: session.alias,
           mood: tag,
         });
-        await agoraRtmService.unsubscribeChannel(lobbyChannel);
+        await cometChatService.leaveGroup(lobbyGuid);
         await openOrJoinChannelConversation({
           channelId: pairChannel,
           kind: 'direct',
-          peerAlias,
+          peerAlias: lobbyInfo.alias,
           timer: '5m',
           sourceLabel: tag,
-          systemNotice: `Matched live with ${peerAlias} in ${tag} · 100% Human`,
+          systemNotice: `Matched live with ${lobbyInfo.alias} in ${tag} · 100% Human`,
           isLiveChannel: true,
         });
         return;
       }
 
-      // Broadcast readiness in mood lobby and wait briefly for peer pair
-      await agoraRtmService.publish(lobbyChannel, {
-        type: 'mood_seek',
-        senderId: session.sessionCode,
+      await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_seek', {
+        senderId: myUid,
         senderAlias: session.alias,
         mood: tag,
       });
 
       await new Promise((resolve) => window.setTimeout(resolve, 1400));
 
-      // If already paired during wait, exit cleanly
       if (!moodQueueRef.current) return;
 
-      // Keep listening in lobby while opening a waiting room tab
       await openOrJoinChannelConversation({
-        channelId: lobbyChannel,
-        kind: 'direct',
+        channelId: lobbyGuid,
+        kind: 'group',
         peerAlias: `${tag} Room`,
         timer: '5m',
         sourceLabel: tag,
-        systemNotice: `Joined live ${tag} Agora channel — messages sent here reach anyone online in ${tag}`,
+        systemNotice: `Joined live ${tag} room — messages sent here reach anyone online in ${tag}`,
         isLiveChannel: true,
       });
       return;
     }
 
-    // Preview fallback when Agora keys are not yet configured
+    // Preview fallback when CometChat keys are not yet configured
     await new Promise((resolve) => window.setTimeout(resolve, 450));
     const matchedAt = Date.now();
     const room = MOOD_ROOMS.find((r) => r.tag === tag) ?? MOOD_ROOMS[0];
@@ -1013,7 +1151,7 @@ export default function App() {
         {
           id: `sys-${matchedAt}`,
           sender: 'system',
-          text: `Preview match with ${candidate.alias} in ${tag} · Configure Agora keys for live P2P matching`,
+          text: `Preview match with ${candidate.alias} in ${tag} · Configure CometChat keys for live P2P matching`,
           createdAt: matchedAt,
           expiresAt: null,
           reactions: [],
@@ -1043,7 +1181,15 @@ export default function App() {
 
   const handleStartVoiceCall = async (conv: Conversation) => {
     if (!session) return;
-    const channelId = sanitizeChannelId(conv.channelId || conv.id);
+    const rawTarget = sanitizeCometId(conv.channelId || conv.id);
+    const channelId = isCometGroupTarget(conv.kind, rawTarget)
+      ? sanitizeChannelId(rawTarget)
+      : sanitizeChannelId(
+          `ql-rtc-${[sanitizeCometId(session.sessionCode), rawTarget]
+            .sort()
+            .map((s) => s.slice(0, 24))
+            .join('-')}`
+        );
     setVoiceCall({
       active: true,
       conversationId: conv.id,
@@ -1159,17 +1305,16 @@ export default function App() {
       })
     );
 
-    if (targetConv && agoraRtmService.connected) {
-      void agoraRtmService.publish(sanitizeChannelId(targetConv.channelId || targetConv.id), {
-        type: 'reaction',
-        messageId,
-        emoji,
-        delta,
-      });
+    if (targetConv && cometChatService.connected && targetConv.isLiveChannel) {
+      void cometChatService.toggleReaction(messageId, emoji, delta > 0);
     }
   };
 
   const handleDeleteMessage = (conversationId: string, messageId: string) => {
+    const targetConv = conversations.find((c) => c.id === conversationId);
+    if (targetConv?.isLiveChannel && cometChatService.connected) {
+      void cometChatService.deleteMessage(messageId);
+    }
     setConversations((prev) =>
       prev.map((c) =>
         c.id === conversationId
@@ -1199,6 +1344,15 @@ export default function App() {
 
   const handleWipeStay = () => {
     void agoraRtcService.leaveVoiceCall();
+    if (cometChatService.connected) {
+      for (const conv of conversationsRef.current) {
+        if (!conv.isLiveChannel) continue;
+        const targetId = sanitizeCometId(conv.channelId || conv.id);
+        if (isCometGroupTarget(conv.kind, targetId)) {
+          void cometChatService.leaveGroup(targetId);
+        }
+      }
+    }
     setConversations([]);
     setActiveConversationId(null);
     setVoiceCall({
@@ -1216,7 +1370,7 @@ export default function App() {
 
   const handleWipeAndExit = async () => {
     handleWipeStay();
-    await agoraRtmService.disconnect();
+    await cometChatService.disconnect();
     await wipeAndSignOut();
   };
 
@@ -1354,6 +1508,8 @@ export default function App() {
       <InviteFriendsModal
         isOpen={showInviteModal}
         onClose={() => setShowInviteModal(false)}
+        sessionCode={session.sessionCode}
+        alias={session.alias}
         onOpenInviteChannel={handleOpenInviteChannel}
       />
 

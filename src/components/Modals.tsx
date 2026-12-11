@@ -388,6 +388,8 @@ export const CreateCommunityModal: React.FC<CreateCommunityModalProps> = ({
 interface InviteFriendsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  sessionCode?: string;
+  alias?: string;
   onOpenInviteChannel: (channelId: string, timer: DisappearTimer) => Promise<void> | void;
 }
 
@@ -397,26 +399,35 @@ function generateChannelToken(): string {
   return `ql-inv-${rand}`;
 }
 
-function buildInviteUrl(channelId: string): string {
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/?invite=${encodeURIComponent(channelId)}`;
+function buildInviteUrl(channelId: string, alias?: string): string {
+  const isDirectUid = !channelId.startsWith('ql-inv-');
+  const query = new URLSearchParams({ invite: channelId });
+  if (isDirectUid) {
+    query.set('kind', 'direct');
+    if (alias) query.set('name', alias);
   }
-  return `/?invite=${encodeURIComponent(channelId)}`;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/?${query.toString()}`;
+  }
+  return `/?${query.toString()}`;
 }
 
 export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
   isOpen,
   onClose,
+  sessionCode,
+  alias,
   onOpenInviteChannel,
 }) => {
-  const [channelId, setChannelId] = useState(() => generateChannelToken());
+  const [channelId, setChannelId] = useState(() => sessionCode || generateChannelToken());
   const [defaultTimer, setDefaultTimer] = useState<DisappearTimer>('5m');
   const [burnAfterOpen, setBurnAfterOpen] = useState(true);
   const [copied, setCopied] = useState(false);
 
   if (!isOpen) return null;
 
-  const inviteUrl = buildInviteUrl(channelId);
+  const isDirectPersonalLink = Boolean(sessionCode && channelId === sessionCode);
+  const inviteUrl = buildInviteUrl(channelId, isDirectPersonalLink ? alias : undefined);
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(inviteUrl).catch(() => {});
@@ -434,7 +445,11 @@ export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold">Invite Friends</h2>
-              <p className="text-xs text-[#8E8E93]">One-time private Agora channel link</p>
+              <p className="text-xs text-[#8E8E93]">
+                {isDirectPersonalLink
+                  ? 'Direct 1-on-1 private chat invite link'
+                  : 'One-time private room invite link'}
+              </p>
             </div>
           </div>
           <button
@@ -519,14 +534,16 @@ export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
             type="button"
             onClick={() => {
               handleCopy();
-              void onOpenInviteChannel(channelId, defaultTimer);
-              setChannelId(generateChannelToken());
+              if (!isDirectPersonalLink) {
+                void onOpenInviteChannel(channelId, defaultTimer);
+                setChannelId(generateChannelToken());
+              }
               onClose();
             }}
             className="min-h-[42px] px-5 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 hover:brightness-110 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-[0_0_20px_rgba(236,72,153,0.28)]"
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Open &amp; Copy Room</span>
+            <span>{isDirectPersonalLink ? 'Copy Invite Link' : 'Open & Copy Room'}</span>
           </button>
         </div>
       </div>
@@ -577,7 +594,7 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
             <div>
               <h2 className="text-base font-semibold">Mood Rooms</h2>
               <p className="text-xs text-[#8E8E93]">
-                Live Agora tag matchmaking with online humans · Zero AI
+                Live tag matchmaking with online humans · Zero AI
               </p>
             </div>
           </div>
@@ -624,7 +641,7 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
                 </div>
                 <p className="text-xs font-medium text-[#FFFFFF]">{room.title}</p>
                 <p className="text-xs text-[#8E8E93] leading-relaxed">
-                  {isPairing ? 'Pairing via Agora RTM...' : room.description}
+                  {isPairing ? 'Matching with online human...' : room.description}
                 </p>
               </button>
             );

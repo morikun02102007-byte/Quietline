@@ -37,8 +37,23 @@ const AGORA_APP_ID =
 
 const AGORA_APP_CERTIFICATE = cleanEnv(process.env.AGORA_APP_CERTIFICATE);
 
+const COMETCHAT_APP_ID =
+  cleanEnv(process.env.NEXT_PUBLIC_COMETCHAT_APP_ID) ||
+  cleanEnv(process.env.VITE_COMETCHAT_APP_ID);
+
+const COMETCHAT_REGION =
+  (
+    cleanEnv(process.env.NEXT_PUBLIC_COMETCHAT_REGION) ||
+    cleanEnv(process.env.VITE_COMETCHAT_REGION)
+  ).toLowerCase();
+
+const COMETCHAT_REST_API_KEY = cleanEnv(process.env.COMETCHAT_REST_API_KEY);
+
 const clerkConfigured = Boolean(CLERK_PUBLISHABLE_KEY && CLERK_SECRET_KEY);
 const agoraConfigured = Boolean(AGORA_APP_ID && AGORA_APP_CERTIFICATE);
+const cometChatConfigured = Boolean(
+  COMETCHAT_APP_ID && COMETCHAT_REGION && COMETCHAT_REST_API_KEY
+);
 
 const EPHEMERAL_COOKIE_SECRET =
   cleanEnv(process.env.CLERK_SECRET_KEY) ||
@@ -465,6 +480,9 @@ app.get('/api/config', (_req: Request, res: Response) => {
     clerkPublishableKey: CLERK_PUBLISHABLE_KEY || null,
     agoraConfigured,
     agoraAppId: AGORA_APP_ID || null,
+    cometChatConfigured,
+    cometChatAppId: COMETCHAT_APP_ID || null,
+    cometChatRegion: COMETCHAT_REGION || null,
   });
 });
 
@@ -749,12 +767,15 @@ app.post('/api/auth/wipe', async (req: Request, res: Response) => {
     return;
   }
 
+  const cookieUid = verifyGuestCookie(req);
   clearCookieHeader(res, req, GUEST_COOKIE_NAME);
 
+  let activeUid = cookieUid;
   if (clerkConfigured) {
     try {
       const auth = getAuth(req);
       if (auth.userId) {
+        activeUid = auth.userId;
         const user = await clerkClient.users.getUser(auth.userId);
         if (user.unsafeMetadata?.ephemeral === true) {
           await clerkClient.users.deleteUser(auth.userId);
@@ -765,7 +786,148 @@ app.post('/api/auth/wipe', async (req: Request, res: Response) => {
     }
   }
 
+  const requestedUid = sanitizeAgoraId(req.body?.uid || req.body?.sessionId).replace(/[^a-zA-Z0-9_\-]/g, '');
+  const cometUid = (activeUid || requestedUid).replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 60);
+  if (cometChatConfigured && cometUid) {
+    try {
+      await fetch(
+        `https://${COMETCHAT_APP_ID}.api-${COMETCHAT_REGION}.cometchat.io/v3/users/${encodeURIComponent(cometUid)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            apiKey: COMETCHAT_REST_API_KEY,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ permanent: true }),
+        }
+      );
+    } catch {
+      // Ignore CometChat user deletion cleanup errors
+    }
+  }
+
   res.json({ ok: true });
+});
+
+app.post('/api/cometchat/auth', async (req: Request, res: Response) => {
+  purgeExpiredSafetyState();
+  if (!verifyCsrfOrigin(req)) {
+    res.status(403).json({ error: 'Invalid request origin.' });
+    return;
+  }
+
+  const safetyRec = getOrIssueSafetyRecord(req, res);
+  const gate = checkRateAndBan(safetyRec, 'token_op');
+  if (!gate.allowed) {
+    res.status(gate.status).json({
+      error: gate.error,
+      code: gate.code,
+      retryAfterSec: gate.retryAfterSec,
+    });
+    return;
+  }
+
+  let verifiedUid: string | null = null;
+  if (clerkConfigured) {
+    try {
+      const auth = getAuth(req);
+      if (auth.userId) {
+        verifiedUid = auth.userId;
+      }
+    } catch {
+      // Fallback to guest cookie or body sessionId
+    }
+  }
+  if (!verifiedUid) {
+    verifiedUid = verifyGuestCookie(req);
+  }
+
+  const rawUid = verifiedUid || req.body?.sessionId || req.body?.uid;
+  const uid =
+    typeof rawUid === 'string'
+      ? rawUid.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 60)
+      : '';
+  const alias = sanitizeAlias(req.body?.alias) || `Anon-${uid.slice(-4) || '000'}`;
+
+  if (!uid) {
+    res.status(400).json({ error: 'Valid uid or sessionId is required.' });
+    return;
+  }
+
+  if (!cometChatConfigured) {
+    res.json({
+      configured: false,
+      appId: null,
+      region: null,
+      uid,
+      authToken: null,
+    });
+    return;
+  }
+
+  const baseUrl = `https://${COMETCHAT_APP_ID}.api-${COMETCHAT_REGION}.cometchat.io/v3`;
+  const headers = {
+    apiKey: COMETCHAT_REST_API_KEY,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  try {
+    const createRes = await fetch(`${baseUrl}/users`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        uid,
+        name: alias,
+        metadata: { ephemeral: true, createdAt: Date.now() },
+      }),
+    });
+
+    if (!createRes.ok) {
+      await fetch(`${baseUrl}/users/${encodeURIComponent(uid)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ name: alias }),
+      }).catch(() => {});
+    }
+
+    const tokenRes = await fetch(`${baseUrl}/users/${encodeURIComponent(uid)}/auth_tokens`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+
+    if (!tokenRes.ok) {
+      res.json({
+        configured: false,
+        appId: null,
+        region: null,
+        uid,
+        authToken: null,
+      });
+      return;
+    }
+
+    const tokenJson = (await tokenRes.json()) as { data?: { authToken?: string } };
+    const authToken = tokenJson.data?.authToken || null;
+
+    res.json({
+      configured: Boolean(authToken),
+      appId: COMETCHAT_APP_ID,
+      region: COMETCHAT_REGION,
+      uid,
+      authToken,
+    });
+  } catch {
+    res.json({
+      configured: false,
+      appId: null,
+      region: null,
+      uid,
+      authToken: null,
+    });
+  }
 });
 
 app.post('/api/agora/token', async (req: Request, res: Response) => {

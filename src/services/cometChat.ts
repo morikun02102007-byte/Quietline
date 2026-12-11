@@ -5,6 +5,7 @@ import type {
   CustomMessage,
   Group as CCGroup,
   GroupType,
+  MediaMessage,
   TextMessage,
   TypingIndicator,
   User as CCUser,
@@ -97,9 +98,18 @@ class CometChatService {
   private currentAlias: string = 'Anon';
   private connectPromise: Promise<boolean> | null = null;
   private listeners: CometChatServiceListeners | null = null;
+  private activeListenerId: string | null = null;
+
+  private getListenerId(uid?: string): string {
+    const raw = uid || this.currentUid || 'global';
+    return `ql_msg_listener_${sanitizeCometId(raw)}`;
+  }
 
   public setListeners(listeners: CometChatServiceListeners | null): void {
     this.listeners = listeners;
+    if (this.sdk && this.isLoggedIn && this.currentUid) {
+      this.registerListeners(this.sdk);
+    }
   }
 
   public get connected(): boolean {
@@ -193,6 +203,8 @@ class CometChatService {
     this.currentAlias = alias;
 
     if (this.isLoggedIn && this.currentUid === safeUid && this.sdk) {
+      this.registerListeners(this.sdk);
+      this.listeners?.onConnectionChange?.(true);
       return true;
     }
     if (this.connectPromise) {
@@ -289,17 +301,41 @@ class CometChatService {
   }
 
   private registerListeners(CometChat: typeof CometChatType): void {
-    CometChat.removeMessageListener(LISTENER_ID);
-    CometChat.removeGroupListener(LISTENER_ID);
-    CometChat.removeUserListener(LISTENER_ID);
+    const listenerId = this.getListenerId();
+    if (this.activeListenerId && this.activeListenerId !== listenerId) {
+      try {
+        CometChat.removeMessageListener(this.activeListenerId);
+        CometChat.removeGroupListener(this.activeListenerId);
+        CometChat.removeUserListener(this.activeListenerId);
+        const anyCC = CometChat as unknown as { removeConnectionListener?: (id: string) => void };
+        if (typeof anyCC.removeConnectionListener === 'function') {
+          anyCC.removeConnectionListener(this.activeListenerId);
+        }
+      } catch {
+        // Ignore removal error
+      }
+    }
+
+    this.activeListenerId = listenerId;
+    try {
+      CometChat.removeMessageListener(listenerId);
+      CometChat.removeGroupListener(listenerId);
+      CometChat.removeUserListener(listenerId);
+      const anyCC = CometChat as unknown as { removeConnectionListener?: (id: string) => void };
+      if (typeof anyCC.removeConnectionListener === 'function') {
+        anyCC.removeConnectionListener(listenerId);
+      }
+    } catch {
+      // Ignore removal error
+    }
 
     CometChat.addMessageListener(
-      LISTENER_ID,
+      listenerId,
       new CometChat.MessageListener({
         onTextMessageReceived: (message: TextMessage) => {
           const sender = message.getSender();
           const senderId = sender?.getUid?.() || '';
-          if (!senderId || senderId === this.currentUid) return;
+          if (!senderId || sanitizeCometId(senderId) === sanitizeCometId(this.currentUid || '')) return;
 
           const isGroup = message.getReceiverType() === CometChat.RECEIVER_TYPE.GROUP;
           const targetId = isGroup ? message.getReceiverId() : senderId;
@@ -316,10 +352,33 @@ class CometChatService {
             sentAt: (message.getSentAt() || Math.floor(Date.now() / 1000)) * 1000,
           });
         },
+        onMediaMessageReceived: (message: MediaMessage) => {
+          const sender = message.getSender();
+          const senderId = sender?.getUid?.() || '';
+          if (!senderId || sanitizeCometId(senderId) === sanitizeCometId(this.currentUid || '')) return;
+
+          const isGroup = message.getReceiverType() === CometChat.RECEIVER_TYPE.GROUP;
+          const targetId = isGroup ? message.getReceiverId() : senderId;
+          const meta = (message.getMetadata() || {}) as { timer?: DisappearTimer };
+          const mediaText = (message as unknown as { getAttachment?: () => unknown }).getAttachment?.()
+            ? '[Media Attachment]'
+            : '[Media]';
+
+          this.listeners?.onTextMessage({
+            targetId,
+            isGroup,
+            senderId,
+            senderAlias: sender?.getName?.() || `Peer-${senderId.slice(-4)}`,
+            messageId: String(message.getId()),
+            text: mediaText,
+            timer: meta.timer,
+            sentAt: (message.getSentAt() || Math.floor(Date.now() / 1000)) * 1000,
+          });
+        },
         onCustomMessageReceived: (message: CustomMessage) => {
           const sender = message.getSender();
           const senderId = sender?.getUid?.() || '';
-          if (!senderId || senderId === this.currentUid) return;
+          if (!senderId || sanitizeCometId(senderId) === sanitizeCometId(this.currentUid || '')) return;
 
           const isGroup = message.getReceiverType() === CometChat.RECEIVER_TYPE.GROUP;
           const targetId = isGroup ? message.getReceiverId() : senderId;
@@ -345,14 +404,14 @@ class CometChatService {
         },
         onTypingStarted: (typingIndicator: TypingIndicator) => {
           const senderId = typingIndicator.getSender()?.getUid?.() || '';
-          if (!senderId || senderId === this.currentUid) return;
+          if (!senderId || sanitizeCometId(senderId) === sanitizeCometId(this.currentUid || '')) return;
           const isGroup = typingIndicator.getReceiverType() === CometChat.RECEIVER_TYPE.GROUP;
           const targetId = isGroup ? typingIndicator.getReceiverId() : senderId;
           this.listeners?.onTypingChange(targetId, isGroup, true);
         },
         onTypingEnded: (typingIndicator: TypingIndicator) => {
           const senderId = typingIndicator.getSender()?.getUid?.() || '';
-          if (!senderId || senderId === this.currentUid) return;
+          if (!senderId || sanitizeCometId(senderId) === sanitizeCometId(this.currentUid || '')) return;
           const isGroup = typingIndicator.getReceiverType() === CometChat.RECEIVER_TYPE.GROUP;
           const targetId = isGroup ? typingIndicator.getReceiverId() : senderId;
           this.listeners?.onTypingChange(targetId, isGroup, false);
@@ -364,7 +423,7 @@ class CometChatService {
     );
 
     CometChat.addGroupListener(
-      LISTENER_ID,
+      listenerId,
       new CometChat.GroupListener({
         onGroupMemberJoined: (_action: unknown, _joinedUser: CCUser, joinedGroup: CCGroup) => {
           const guid = joinedGroup.getGuid();
@@ -378,7 +437,7 @@ class CometChatService {
     );
 
     CometChat.addUserListener(
-      LISTENER_ID,
+      listenerId,
       new CometChat.UserListener({
         onUserOnline: (onlineUser: CCUser) => {
           this.listeners?.onUserPresenceChange(onlineUser.getUid(), true);
@@ -388,6 +447,34 @@ class CometChatService {
         },
       })
     );
+
+    const anyCC = CometChat as unknown as {
+      ConnectionListener?: new (opts: {
+        onConnected: () => void;
+        onDisconnected: () => void;
+        onConnecting?: () => void;
+      }) => unknown;
+      addConnectionListener?: (id: string, listener: unknown) => void;
+    };
+    if (typeof anyCC.ConnectionListener === 'function' && typeof anyCC.addConnectionListener === 'function') {
+      try {
+        anyCC.addConnectionListener(
+          listenerId,
+          new anyCC.ConnectionListener({
+            onConnected: () => {
+              this.isLoggedIn = true;
+              this.listeners?.onConnectionChange?.(true);
+            },
+            onDisconnected: () => {
+              this.listeners?.onConnectionChange?.(false);
+            },
+            onConnecting: () => {},
+          })
+        );
+      } catch {
+        // Optional
+      }
+    }
   }
 
   public async fetchConversations(): Promise<Conversation[]> {
@@ -754,14 +841,20 @@ class CometChatService {
     }
 
     if (CometChat) {
+      const listenerId = this.activeListenerId || this.getListenerId();
       try {
-        CometChat.removeMessageListener(LISTENER_ID);
-        CometChat.removeGroupListener(LISTENER_ID);
-        CometChat.removeUserListener(LISTENER_ID);
+        CometChat.removeMessageListener(listenerId);
+        CometChat.removeGroupListener(listenerId);
+        CometChat.removeUserListener(listenerId);
+        const anyCC = CometChat as unknown as { removeConnectionListener?: (id: string) => void };
+        if (typeof anyCC.removeConnectionListener === 'function') {
+          anyCC.removeConnectionListener(listenerId);
+        }
         await CometChat.logout();
       } catch {
         // Ignore teardown errors
       }
+      this.activeListenerId = null;
     }
   }
 }

@@ -445,63 +445,14 @@ export default function App() {
         if (isBlocked) return;
 
         const receivedAt = sentAt || Date.now();
-        const isExisting = conversationsRef.current.some(
-          (c) => sanitizeCometId(c.channelId || c.id) === safeTarget
-        );
-
-        // Route unsolicited 1-on-1 DMs to Message Requests when enabled
-        if (!isGroup && !isExisting && currentSettings.privacy.communityMessageRequests) {
-          setMessageRequests((prev) => {
-            const nextReq: MessageRequestItem = {
-              id: `req-${safeTarget}`,
-              channelId: safeTarget,
-              peerAlias: senderAlias,
-              avatarSeed: `${senderAlias}-${safeTarget}`,
-              sourceLabel: 'Direct Message Request',
-              previewText: text,
-              receivedAt,
-              isLiveChannel: true,
-              timer: timer || '5m',
-            };
-            const filtered = prev.filter((r) => r.channelId !== safeTarget);
-            return [nextReq, ...filtered];
-          });
-
-          if (
-            currentSettings.notifications.soundEffects &&
-            (document.hidden || currentSettings.notifications.soundWhenOpen || activeConvIdRef.current !== safeTarget || showSettingsRef.current)
-          ) {
-            playMessageChime();
-          }
-          if (currentSettings.notifications.pushNotifications) {
-            triggerLocalNotification(
-              senderAlias,
-              text,
-              currentSettings.notifications.contentMode,
-              safeTarget,
-              () => {
-                try {
-                  window.parent?.focus();
-                  window.focus();
-                } catch {
-                  // Ignore focus error
-                }
-                setShowSettings(true);
-                if (typeof window !== 'undefined' && window.location.pathname !== '/settings') {
-                  window.history.pushState({}, '', '/settings');
-                }
-              }
-            );
-          }
-          return;
-        }
-
+        const isOpen = activeConvIdRef.current === safeTarget || activeConvIdRef.current === safeSender;
         const isThreadVisible =
-          activeConvIdRef.current === safeTarget &&
+          isOpen &&
           !showSettingsRef.current &&
           typeof document !== 'undefined' &&
           !document.hidden;
 
+        // Sound and browser notifications
         if (
           currentSettings.notifications.soundEffects &&
           (!isThreadVisible || currentSettings.notifications.soundWhenOpen)
@@ -519,10 +470,33 @@ export default function App() {
             }
           );
         }
-        if (activeConvIdRef.current === safeTarget && currentSettings.privacy.readReceipts && cometChatService.connected) {
+        if (isOpen && currentSettings.privacy.readReceipts && cometChatService.connected) {
           void cometChatService.markAsRead(safeTarget, isGroup);
         }
 
+        // Also track in message requests if unsolicited 1-on-1 and feature enabled
+        const isExistingInRef = conversationsRef.current.some(
+          (c) => sanitizeCometId(c.channelId || c.id) === safeTarget
+        );
+        if (!isGroup && !isExistingInRef && !isOpen && currentSettings.privacy.communityMessageRequests) {
+          setMessageRequests((prev) => {
+            const nextReq: MessageRequestItem = {
+              id: `req-${safeTarget}`,
+              channelId: safeTarget,
+              peerAlias: senderAlias,
+              avatarSeed: `${senderAlias}-${safeTarget}`,
+              sourceLabel: 'Direct Message Request',
+              previewText: text,
+              receivedAt,
+              isLiveChannel: true,
+              timer: timer || '5m',
+            };
+            const filtered = prev.filter((r) => r.channelId !== safeTarget);
+            return [nextReq, ...filtered];
+          });
+        }
+
+        // Immediate React State Update: Add or update conversation and move to top
         setConversations((prev) => {
           const existingIdx = prev.findIndex(
             (c) => sanitizeCometId(c.channelId || c.id) === safeTarget
@@ -531,12 +505,15 @@ export default function App() {
           if (existingIdx === -1) {
             const activeTimer: DisappearTimer = timer || '5m';
             const durationMs = getTimerDurationMs(activeTimer);
-            const isOpen = activeConvIdRef.current === safeTarget;
+            const kind: ConversationKind = isGroup
+              ? (safeTarget.startsWith('ql-comm-') ? 'community' : 'group')
+              : 'direct';
+
             const createdConv: Conversation = {
               id: safeTarget,
               channelId: safeTarget,
               isLiveChannel: true,
-              kind: isGroup ? (safeTarget.startsWith('ql-comm-') ? 'community' : 'group') : 'direct',
+              kind,
               peerAlias: senderAlias,
               memberCount: isGroup ? 2 : undefined,
               onlineCount: isGroup ? 2 : undefined,
@@ -549,7 +526,9 @@ export default function App() {
               isTyping: false,
               unreadCount: isOpen ? 0 : 1,
               timer: activeTimer,
-              sourceLabel: isGroup ? 'Live Room' : '1-on-1 Direct',
+              sourceLabel: isGroup
+                ? (kind === 'community' ? 'Live Community' : 'Live Group')
+                : '1-on-1 Direct',
               lastActivityAt: receivedAt,
               messages: [
                 {
@@ -563,46 +542,67 @@ export default function App() {
                 },
               ],
             };
+
+            if (isGroup && cometChatService.connected) {
+              void cometChatService.fetchGroupCounts(safeTarget).then((counts) => {
+                if (!counts) return;
+                setConversations((inner) =>
+                  inner.map((c) =>
+                    sanitizeCometId(c.channelId || c.id) === safeTarget
+                      ? { ...c, memberCount: counts.memberCount, onlineCount: counts.onlineCount }
+                      : c
+                  )
+                );
+              });
+            }
+
             return [createdConv, ...prev];
           }
 
-          return prev.map((c) => {
-            if (sanitizeCometId(c.channelId || c.id) !== safeTarget) return c;
-            if (c.messages.some((m) => m.id === messageId)) return c;
+          const target = prev[existingIdx];
+          // Deduplicate by messageId
+          if (target.messages.some((m) => m.id === messageId)) {
+            return prev;
+          }
 
-            const activeTimer = timer || c.timer;
-            const durationMs = getTimerDurationMs(activeTimer);
-            const incomingMsg: Message = {
-              id: messageId,
-              sender: 'peer',
-              senderLabel: c.kind === 'direct' ? undefined : senderAlias,
-              text,
-              createdAt: receivedAt,
-              expiresAt: durationMs ? Date.now() + durationMs : null,
-              reactions: [],
-            };
-            const isOpen = activeConvIdRef.current === c.id;
-            const updatedMessages = trimCommunityMessages(
-              c.kind,
-              [...c.messages, incomingMsg],
-              currentSettings.conversations.autoTrimCommunities
-            );
+          const activeTimer = timer || target.timer;
+          const durationMs = getTimerDurationMs(activeTimer);
+          const incomingMsg: Message = {
+            id: messageId,
+            sender: 'peer',
+            senderLabel: target.kind === 'direct' ? undefined : senderAlias,
+            text,
+            createdAt: receivedAt,
+            expiresAt: durationMs ? Date.now() + durationMs : null,
+            reactions: [],
+          };
 
-            return {
-              ...c,
-              isLiveChannel: true,
-              isTyping: false,
-              isOnline: true,
-              peerAlias:
-                c.kind === 'direct' &&
-                (c.peerAlias.startsWith('Private ') || c.peerAlias.startsWith('Waiting in '))
-                  ? senderAlias
-                  : c.peerAlias,
-              unreadCount: isOpen ? 0 : c.unreadCount + 1,
-              lastActivityAt: receivedAt,
-              messages: updatedMessages,
-            };
-          });
+          const updatedMessages = trimCommunityMessages(
+            target.kind,
+            [...target.messages, incomingMsg],
+            currentSettings.conversations.autoTrimCommunities
+          );
+
+          const updatedConv: Conversation = {
+            ...target,
+            isLiveChannel: true,
+            isTyping: false,
+            isOnline: true,
+            peerAlias:
+              target.kind === 'direct' &&
+              (target.peerAlias.startsWith('Private ') ||
+                target.peerAlias.startsWith('Waiting in ') ||
+                target.peerAlias.startsWith('Peer-') ||
+                target.peerAlias.startsWith('Peer '))
+                ? senderAlias
+                : target.peerAlias,
+            unreadCount: isOpen ? 0 : target.unreadCount + 1,
+            lastActivityAt: receivedAt,
+            messages: updatedMessages,
+          };
+
+          const others = prev.filter((_, idx) => idx !== existingIdx);
+          return [updatedConv, ...others];
         });
       },
       onCustomSignal: (signal: CometChatIncomingSignal) => {
@@ -900,31 +900,38 @@ export default function App() {
   const handleSendMessage = (conversationId: string, text: string) => {
     const sentAt = Date.now();
     const tempId = `msg-${sentAt}-${Math.random().toString(36).slice(2, 6)}`;
-    const targetConv = conversations.find((c) => c.id === conversationId);
-
-    setConversations((prev) =>
-      prev.map((c) => {
-        if (c.id !== conversationId) return c;
-        const durationMs = getTimerDurationMs(c.timer);
-        const newMsg: Message = {
-          id: tempId,
-          sender: 'me',
-          text,
-          createdAt: sentAt,
-          expiresAt: durationMs ? sentAt + durationMs : null,
-          reactions: [],
-        };
-        return {
-          ...c,
-          lastActivityAt: sentAt,
-          messages: trimCommunityMessages(
-            c.kind,
-            [...c.messages, newMsg],
-            settingsRef.current.conversations.autoTrimCommunities
-          ),
-        };
-      })
+    const safeTargetConvId = sanitizeCometId(conversationId);
+    const targetConv = conversations.find(
+      (c) => c.id === conversationId || sanitizeCometId(c.channelId || c.id) === safeTargetConvId
     );
+
+    setConversations((prev) => {
+      const idx = prev.findIndex(
+        (c) => c.id === conversationId || sanitizeCometId(c.channelId || c.id) === safeTargetConvId
+      );
+      if (idx === -1) return prev;
+      const target = prev[idx];
+      const durationMs = getTimerDurationMs(target.timer);
+      const newMsg: Message = {
+        id: tempId,
+        sender: 'me',
+        text,
+        createdAt: sentAt,
+        expiresAt: durationMs ? sentAt + durationMs : null,
+        reactions: [],
+      };
+      const updated: Conversation = {
+        ...target,
+        lastActivityAt: sentAt,
+        messages: trimCommunityMessages(
+          target.kind,
+          [...target.messages, newMsg],
+          settingsRef.current.conversations.autoTrimCommunities
+        ),
+      };
+      const others = prev.filter((_, i) => i !== idx);
+      return [updated, ...others];
+    });
 
     if (targetConv && session && targetConv.isLiveChannel) {
       const targetId = sanitizeCometId(targetConv.channelId || targetConv.id);
@@ -946,7 +953,7 @@ export default function App() {
         if (!realId) return;
         setConversations((prev) =>
           prev.map((c) =>
-            c.id === conversationId
+            c.id === conversationId || sanitizeCometId(c.channelId || c.id) === targetId
               ? {
                   ...c,
                   messages: c.messages.map((m) => (m.id === tempId ? { ...m, id: realId } : m)),

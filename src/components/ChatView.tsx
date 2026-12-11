@@ -113,10 +113,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const typingTimerRef = useRef<number | null>(null);
 
   const showTyping = settings.privacy.typingIndicators && conversation.isTyping;
+  const lastMessage = conversation.messages[conversation.messages.length - 1];
+  const lastMessageId = lastMessage?.id;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [conversation.id, conversation.messages.length, showTyping]);
+  }, [conversation.id, conversation.messages.length, lastMessageId, showTyping]);
 
   useEffect(() => {
     setShowPeerPopover(false);

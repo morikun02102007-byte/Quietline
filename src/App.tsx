@@ -157,6 +157,8 @@ export default function App() {
   });
 
   const activeConvIdRef = useRef<string | null>(null);
+  const showSettingsRef = useRef(showSettings);
+  const handleSelectConversationRef = useRef<(id: string) => void>(() => {});
   const conversationsRef = useRef<Conversation[]>(conversations);
   const sessionRef = useRef(session);
   const settingsRef = useRef(settings);
@@ -165,6 +167,10 @@ export default function App() {
   useEffect(() => {
     activeConvIdRef.current = activeConversationId;
   }, [activeConversationId]);
+
+  useEffect(() => {
+    showSettingsRef.current = showSettings;
+  }, [showSettings]);
 
   useEffect(() => {
     conversationsRef.current = conversations;
@@ -461,17 +467,40 @@ export default function App() {
             return [nextReq, ...filtered];
           });
 
-          if (currentSettings.notifications.soundEffects && (document.hidden || currentSettings.notifications.soundWhenOpen)) {
+          if (
+            currentSettings.notifications.soundEffects &&
+            (document.hidden || currentSettings.notifications.soundWhenOpen || activeConvIdRef.current !== safeTarget || showSettingsRef.current)
+          ) {
             playMessageChime();
           }
           if (currentSettings.notifications.pushNotifications) {
-            triggerLocalNotification(senderAlias, text, currentSettings.notifications.contentMode);
+            triggerLocalNotification(
+              senderAlias,
+              text,
+              currentSettings.notifications.contentMode,
+              safeTarget,
+              () => {
+                try {
+                  window.parent?.focus();
+                  window.focus();
+                } catch {
+                  // Ignore focus error
+                }
+                setShowSettings(true);
+                if (typeof window !== 'undefined' && window.location.pathname !== '/settings') {
+                  window.history.pushState({}, '', '/settings');
+                }
+              }
+            );
           }
           return;
         }
 
         const isThreadVisible =
-          activeConvIdRef.current === safeTarget && typeof document !== 'undefined' && !document.hidden;
+          activeConvIdRef.current === safeTarget &&
+          !showSettingsRef.current &&
+          typeof document !== 'undefined' &&
+          !document.hidden;
 
         if (
           currentSettings.notifications.soundEffects &&
@@ -480,7 +509,15 @@ export default function App() {
           playMessageChime();
         }
         if (currentSettings.notifications.pushNotifications && !isThreadVisible) {
-          triggerLocalNotification(senderAlias, text, currentSettings.notifications.contentMode);
+          triggerLocalNotification(
+            senderAlias,
+            text,
+            currentSettings.notifications.contentMode,
+            safeTarget,
+            () => {
+              handleSelectConversationRef.current(safeTarget);
+            }
+          );
         }
         if (activeConvIdRef.current === safeTarget && currentSettings.privacy.readReceipts && cometChatService.connected) {
           void cometChatService.markAsRead(safeTarget, isGroup);
@@ -802,16 +839,24 @@ export default function App() {
     }
   };
 
-  const handleSelectConversation = (id: string) => {
-    setActiveConversationId(id);
+  const handleSelectConversation = useCallback((id: string) => {
+    const safeId = sanitizeCometId(id);
+    setShowSettings(false);
+    setLegalDoc(null);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    setActiveConversationId(safeId);
     setConversations((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c))
+      prev.map((c) => (sanitizeCometId(c.channelId || c.id) === safeId ? { ...c, unreadCount: 0 } : c))
     );
-    const target = conversations.find((c) => c.id === id);
+    const target = conversationsRef.current.find(
+      (c) => sanitizeCometId(c.channelId || c.id) === safeId
+    );
     if (target && cometChatService.connected) {
       const targetId = sanitizeCometId(target.channelId || target.id);
       const isGrp = isCometGroupTarget(target.kind, targetId);
-      if (settings.privacy.readReceipts && target.isLiveChannel) {
+      if (settingsRef.current.privacy.readReceipts && target.isLiveChannel) {
         void cometChatService.markAsRead(targetId, isGrp);
       }
       if (isGrp) {
@@ -819,7 +864,7 @@ export default function App() {
           if (!counts) return;
           setConversations((prev) =>
             prev.map((c) =>
-              c.id === id
+              sanitizeCometId(c.channelId || c.id) === safeId
                 ? { ...c, memberCount: counts.memberCount, onlineCount: counts.onlineCount }
                 : c
             )
@@ -831,7 +876,7 @@ export default function App() {
           if (history.length === 0) return;
           setConversations((prev) =>
             prev.map((c) => {
-              if (c.id !== id) return c;
+              if (sanitizeCometId(c.channelId || c.id) !== safeId) return c;
               const existingIds = new Set(c.messages.map((m) => m.id));
               const merged = trimCommunityMessages(
                 c.kind,
@@ -846,7 +891,11 @@ export default function App() {
         });
       }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    handleSelectConversationRef.current = handleSelectConversation;
+  }, [handleSelectConversation]);
 
   const handleSendMessage = (conversationId: string, text: string) => {
     const sentAt = Date.now();

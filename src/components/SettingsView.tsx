@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -201,21 +201,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleTogglePushNotifications = async (next: boolean) => {
-    if (next && typeof window !== 'undefined' && 'Notification' in window) {
+    if (next) {
+      if (typeof window === 'undefined' || !('Notification' in window)) {
+        updateNotifications({ pushNotifications: false });
+        showToast('Browser notifications not supported in this browser');
+        return;
+      }
       try {
-        const result = await Notification.requestPermission();
-        setNotifPermission(result);
-        if (result === 'denied') {
+        let perm = Notification.permission;
+        if (perm !== 'granted') {
+          perm = await Notification.requestPermission();
+        }
+        setNotifPermission(perm);
+        if (perm === 'granted') {
+          updateNotifications({ pushNotifications: true });
+          showToast('Browser notifications enabled');
+        } else if (perm === 'denied') {
           updateNotifications({ pushNotifications: false });
-          showToast('Browser notification permission blocked');
-          return;
+          showToast('Notification permission blocked in browser');
+        } else {
+          updateNotifications({ pushNotifications: false });
+          showToast('Notification permission not granted');
         }
       } catch {
-        // Ignore permission prompt error
+        updateNotifications({ pushNotifications: false });
+      }
+    } else {
+      updateNotifications({ pushNotifications: false });
+      showToast('Browser notifications disabled');
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      const current = Notification.permission;
+      setNotifPermission(current);
+      if (current !== 'granted' && settings.notifications.pushNotifications) {
+        updateNotifications({ pushNotifications: false });
       }
     }
-    updateNotifications({ pushNotifications: next });
-  };
+  }, [subPage, settings.notifications.pushNotifications, updateNotifications]);
 
   const handleToggleAppLock = (next: boolean) => {
     if (next) {
@@ -865,12 +890,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {
                         value: 'name_only' as NotificationContentMode,
                         label: 'Name Only',
-                        detail: 'Show alias without message text',
+                        detail: 'Show peer alias with "New private message"',
                       },
                       {
                         value: 'none' as NotificationContentMode,
                         label: 'No Name or Content',
-                        detail: 'Generic encrypted message alert only',
+                        detail: 'Displays "New private message" without leaking text',
                       },
                     ] as const
                   ).map((opt) => {
@@ -879,7 +904,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() => updateNotifications({ contentMode: opt.value })}
+                        onClick={() => {
+                          updateNotifications({ contentMode: opt.value });
+                          showToast(`Notification content: ${opt.label}`);
+                        }}
                         style={selected ? { background: 'var(--ql-accent-soft)' } : undefined}
                         className={`w-full text-left px-3.5 py-3 rounded-xl border-none outline-none flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                           selected ? '' : 'bg-[var(--ql-surface)] hover:bg-[var(--ql-surface-hover)]'

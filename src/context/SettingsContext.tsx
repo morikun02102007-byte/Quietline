@@ -218,6 +218,9 @@ export function playMessageChime(): void {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
 
     const osc1 = ctx.createOscillator();
@@ -254,30 +257,62 @@ export function playMessageChime(): void {
 export function triggerLocalNotification(
   senderAlias: string,
   text: string,
-  mode: AppSettings['notifications']['contentMode']
+  mode: AppSettings['notifications']['contentMode'],
+  targetId?: string,
+  onClick?: () => void
 ): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
 
   let title = 'Quietline';
-  let body = 'New encrypted message';
+  let body = 'New private message';
 
   if (mode === 'name_and_content') {
-    title = senderAlias;
-    body = text.length > 110 ? `${text.slice(0, 107)}...` : text;
+    title = senderAlias || 'Quietline';
+    body = text && text.length > 110 ? `${text.slice(0, 107)}...` : text || 'New private message';
   } else if (mode === 'name_only') {
-    title = senderAlias;
-    body = 'Sent you a message';
+    title = senderAlias || 'Quietline';
+    body = 'New private message';
+  } else {
+    // 'none': No Name or Content -> generic alert without leaking text or sender
+    title = 'Quietline';
+    body = 'New private message';
   }
 
+  const notificationOptions: NotificationOptions = {
+    body,
+    tag: targetId ? `quietline-${targetId}` : `quietline-${senderAlias}`,
+    icon: '/icon.svg',
+    badge: '/icon.svg',
+    silent: true,
+  };
+
   try {
-    new Notification(title, {
-      body,
-      tag: `quietline-${senderAlias}`,
-      silent: true,
-    });
+    const notif = new Notification(title, notificationOptions);
+
+    notif.onclick = () => {
+      try {
+        window.parent?.focus();
+        window.focus();
+      } catch {
+        // Ignore focus errors
+      }
+      if (onClick) {
+        onClick();
+      }
+      try {
+        notif.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
   } catch {
-    // Ignore notification creation errors
+    // Graceful fallback for mobile environments requiring ServiceWorkerRegistration
+    if ('serviceWorker' in navigator) {
+      void navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title, notificationOptions))
+        .catch(() => {});
+    }
   }
 }
 

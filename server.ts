@@ -222,7 +222,7 @@ function clearCookieHeader(res: Response, req: Request, name: string): void {
 }
 
 function signGuestSession(uid: string): string {
-  const exp = Date.now() + 24 * 60 * 60 * 1000;
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
   const payload = `${uid}.${exp}`;
   const sig = crypto
     .createHmac('sha256', EPHEMERAL_COOKIE_SECRET)
@@ -767,7 +767,7 @@ async function startServer(): Promise<void> {
         });
 
         const cookieToken = signGuestSession(createdUser.id);
-        appendCookieHeader(res, req, GUEST_COOKIE_NAME, cookieToken, 24 * 60 * 60);
+        appendCookieHeader(res, req, GUEST_COOKIE_NAME, cookieToken, 30 * 24 * 60 * 60);
 
         res.json({
           mode: 'clerk',
@@ -785,7 +785,7 @@ async function startServer(): Promise<void> {
     }
 
     const cookieToken = signGuestSession(localGuestId);
-    appendCookieHeader(res, req, GUEST_COOKIE_NAME, cookieToken, 24 * 60 * 60);
+    appendCookieHeader(res, req, GUEST_COOKIE_NAME, cookieToken, 30 * 24 * 60 * 60);
 
     res.json({
       mode: 'local',

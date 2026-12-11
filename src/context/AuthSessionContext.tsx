@@ -25,7 +25,11 @@ interface AuthSessionContextValue {
   wipeAndSignOut: () => Promise<void>;
 }
 
-const LOCAL_SESSION_STORAGE_KEY = 'quietline_local_session';
+const STORAGE_UID_KEY = 'session_uid';
+const STORAGE_ALIAS_KEY = 'session_alias';
+const STORAGE_COMET_TOKEN_KEY = 'cometchat_auth_token';
+const STORAGE_COMET_UID_KEY = 'cometchat_auth_uid';
+const LEGACY_SESSION_STORAGE_KEY = 'quietline_local_session';
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
 
@@ -61,15 +65,14 @@ function generateSecureInternalPassword(): string {
 function readStoredLocalSession(): SessionIdentity | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.sessionStorage.getItem(LOCAL_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SessionIdentity>;
-    if (parsed && typeof parsed.sessionCode === 'string' && typeof parsed.alias === 'string') {
+    const uid = window.localStorage.getItem(STORAGE_UID_KEY);
+    const alias = window.localStorage.getItem(STORAGE_ALIAS_KEY);
+    if (uid && alias) {
       return {
-        alias: parsed.alias,
-        sessionCode: parsed.sessionCode,
-        avatarSeed: parsed.avatarSeed || `${parsed.alias}-${parsed.sessionCode}`,
-        createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
+        alias,
+        sessionCode: uid,
+        avatarSeed: `${alias}-${uid}`,
+        createdAt: Date.now(),
       };
     }
   } catch {
@@ -82,9 +85,14 @@ function writeStoredLocalSession(identity: SessionIdentity | null): void {
   if (typeof window === 'undefined') return;
   try {
     if (!identity) {
-      window.sessionStorage.removeItem(LOCAL_SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(STORAGE_UID_KEY);
+      window.localStorage.removeItem(STORAGE_ALIAS_KEY);
+      window.localStorage.removeItem(STORAGE_COMET_TOKEN_KEY);
+      window.localStorage.removeItem(STORAGE_COMET_UID_KEY);
+      window.sessionStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
     } else {
-      window.sessionStorage.setItem(LOCAL_SESSION_STORAGE_KEY, JSON.stringify(identity));
+      window.localStorage.setItem(STORAGE_UID_KEY, identity.sessionCode);
+      window.localStorage.setItem(STORAGE_ALIAS_KEY, identity.alias);
     }
   } catch {
     // Ignore storage write errors
@@ -220,6 +228,13 @@ const ClerkAuthBridge: React.FC<{
         )
       : null;
 
+  // Keep localStorage synced whenever Clerk restores an active session
+  useEffect(() => {
+    if (derivedClerkSession) {
+      writeStoredLocalSession(derivedClerkSession);
+    }
+  }, [derivedClerkSession?.sessionCode, derivedClerkSession?.alias]);
+
   const session = derivedClerkSession ?? localFallbackSession;
 
   const enterAsGuest = useCallback(
@@ -251,8 +266,8 @@ const ClerkAuthBridge: React.FC<{
             if (attempt.status === 'complete' && attempt.createdSessionId) {
               await setActive({ session: attempt.createdSessionId });
               const identity = buildSessionIdentity(backendData.userId, backendData.alias);
-              writeStoredLocalSession(null);
-              setLocalFallbackSession(null);
+              writeStoredLocalSession(identity);
+              setLocalFallbackSession(identity);
               return identity;
             }
           } catch (clerkTicketErr) {
@@ -284,8 +299,8 @@ const ClerkAuthBridge: React.FC<{
               await setSignUpActive({ session: attempt.createdSessionId });
               const clerkUid = attempt.createdUserId || backendData?.userId || generateCryptoSessionId();
               const identity = buildSessionIdentity(clerkUid, alias);
-              writeStoredLocalSession(null);
-              setLocalFallbackSession(null);
+              writeStoredLocalSession(identity);
+              setLocalFallbackSession(identity);
               return identity;
             }
           } catch (clerkSignUpErr) {
@@ -360,10 +375,12 @@ const ClerkAuthBridge: React.FC<{
       const cleaned = newAlias.trim().slice(0, 24);
       if (!cleaned) return;
       setAliasOverride(cleaned);
-      if (localFallbackSession) {
-        const updated = { ...localFallbackSession, alias: cleaned };
+      if (session) {
+        const updated = { ...session, alias: cleaned, avatarSeed: `${cleaned}-${session.sessionCode}` };
         writeStoredLocalSession(updated);
-        setLocalFallbackSession(updated);
+        if (localFallbackSession) {
+          setLocalFallbackSession(updated);
+        }
       }
       if (isSignedIn && user) {
         try {
@@ -379,7 +396,7 @@ const ClerkAuthBridge: React.FC<{
         }
       }
     },
-    [isSignedIn, localFallbackSession, user]
+    [isSignedIn, localFallbackSession, session, user]
   );
 
   return (

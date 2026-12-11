@@ -20,8 +20,7 @@ import {
 import {
   MOOD_ROOMS,
   TIMER_OPTIONS,
-  generateRandomAlias,
-} from '../data/mockHumanData';
+} from '../data/constants';
 import type {
   Conversation,
   DisappearTimer,
@@ -52,9 +51,12 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
 
   if (!isOpen) return null;
 
+  const trimmedPeer = peerAlias.trim();
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreateDirectChat(peerAlias.trim() || generateRandomAlias(), timer);
+    if (!trimmedPeer) return;
+    onCreateDirectChat(trimmedPeer, timer);
     setPeerAlias('');
     onClose();
   };
@@ -87,12 +89,12 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
         </div>
 
         <div className="space-y-2">
-          <label className="text-xs text-[var(--ql-muted)]">Peer Alias or Session ID (optional)</label>
+          <label className="text-xs text-[var(--ql-muted)]">Peer Session ID</label>
           <input
             type="text"
             value={peerAlias}
             onChange={(e) => setPeerAlias(e.target.value)}
-            placeholder="e.g. Harbor-308 (blank = random peer)"
+            placeholder="Paste peer Session ID (e.g. anon_... or user_...)"
             className="w-full min-h-[44px] px-4 py-2.5 rounded-full border-none outline-none bg-[var(--ql-surface)] text-sm text-[var(--ql-text)] placeholder:text-[var(--ql-muted)]"
           />
         </div>
@@ -133,8 +135,9 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
           </button>
           <button
             type="submit"
+            disabled={!trimmedPeer}
             style={{ backgroundImage: 'var(--ql-accent-gradient)', boxShadow: 'var(--ql-accent-glow)' }}
-            className="min-h-[42px] px-5 rounded-full border-none outline-none hover:brightness-110 text-white text-xs font-semibold cursor-pointer"
+            className="min-h-[42px] px-5 rounded-full border-none outline-none hover:brightness-110 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
           >
             Start Private Chat
           </button>
@@ -150,10 +153,8 @@ export const NewMessageModal: React.FC<NewMessageModalProps> = ({
 interface CreateGroupModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreateGroup: (groupName: string, memberAliases: string[], timer: DisappearTimer) => void;
+  onCreateGroup: (groupName: string, memberIds: string[], timer: DisappearTimer) => void;
 }
-
-const SAMPLE_GROUP_PEERS = ['Maren_04', 'Rowan-9', 'Kestrel', 'Soren.k', 'Toby_hex'];
 
 export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   isOpen,
@@ -161,22 +162,21 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   onCreateGroup,
 }) => {
   const [groupName, setGroupName] = useState('');
-  const [selectedPeers, setSelectedPeers] = useState<string[]>(['Maren_04', 'Rowan-9']);
+  const [peerIdsInput, setPeerIdsInput] = useState('');
   const [timer, setTimer] = useState<DisappearTimer>('1h');
 
   if (!isOpen) return null;
 
-  const togglePeer = (alias: string) => {
-    setSelectedPeers((prev) =>
-      prev.includes(alias) ? prev.filter((p) => p !== alias) : [...prev, alias]
-    );
-  };
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const title = groupName.trim() || 'Quiet Circle';
-    onCreateGroup(title, selectedPeers.length > 0 ? selectedPeers : ['Maren_04'], timer);
+    const memberIds = peerIdsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onCreateGroup(title, memberIds, timer);
     setGroupName('');
+    setPeerIdsInput('');
     onClose();
   };
 
@@ -214,33 +214,20 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             maxLength={32}
             value={groupName}
             onChange={(e) => setGroupName(e.target.value)}
-            placeholder="e.g. Weekend Hiking Crew"
+            placeholder="e.g. Weekend Crew"
             className="w-full min-h-[44px] px-4 py-2.5 rounded-full border-none outline-none bg-[var(--ql-surface)] text-sm text-[var(--ql-text)] placeholder:text-[var(--ql-muted)]"
           />
         </div>
 
         <div className="space-y-2">
-          <label className="text-xs text-[var(--ql-muted)]">Invite Active Peers</label>
-          <div className="flex flex-wrap gap-2">
-            {SAMPLE_GROUP_PEERS.map((alias) => {
-              const active = selectedPeers.includes(alias);
-              return (
-                <button
-                  key={alias}
-                  type="button"
-                  onClick={() => togglePeer(alias)}
-                  style={active ? { backgroundImage: 'var(--ql-accent-gradient)' } : undefined}
-                  className={`px-3.5 py-2 rounded-full border-none outline-none text-xs font-medium transition-all cursor-pointer ${
-                    active
-                      ? 'text-white'
-                      : 'bg-[var(--ql-surface)] text-[var(--ql-muted)] hover:text-[var(--ql-text)]'
-                  }`}
-                >
-                  {alias}
-                </button>
-              );
-            })}
-          </div>
+          <label className="text-xs text-[var(--ql-muted)]">Peer Session IDs (optional)</label>
+          <input
+            type="text"
+            value={peerIdsInput}
+            onChange={(e) => setPeerIdsInput(e.target.value)}
+            placeholder="Optional comma-separated IDs (or share invite link after)"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-full border-none outline-none bg-[var(--ql-surface)] text-sm text-[var(--ql-text)] placeholder:text-[var(--ql-muted)]"
+          />
         </div>
 
         <div className="space-y-2">
@@ -571,12 +558,14 @@ export const InviteFriendsModal: React.FC<InviteFriendsModalProps> = ({
 interface MoodRoomModalProps {
   isOpen: boolean;
   onClose: () => void;
+  liveCounts?: Partial<Record<MoodTag, number>>;
   onMatchHuman: (tag: MoodTag) => Promise<void> | void;
 }
 
 export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
   isOpen,
   onClose,
+  liveCounts,
   onMatchHuman,
 }) => {
   const [matchingTag, setMatchingTag] = useState<MoodTag | null>(null);
@@ -638,6 +627,7 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {MOOD_ROOMS.map((room) => {
             const isPairing = matchingTag === room.tag;
+            const liveOnline = liveCounts?.[room.tag];
             return (
               <button
                 key={room.tag}
@@ -651,7 +641,7 @@ export const MoodRoomModal: React.FC<MoodRoomModalProps> = ({
                     {room.tag}
                   </span>
                   <span className="text-[11px] tabular-nums text-[var(--ql-muted)]">
-                    {room.onlineHumans} online
+                    {typeof liveOnline === 'number' ? `${liveOnline} online` : 'Live P2P'}
                   </span>
                 </div>
                 <p className="text-xs font-medium text-[var(--ql-text)]">{room.title}</p>
@@ -1019,7 +1009,9 @@ export const TipModal: React.FC<TipModalProps> = ({ isOpen, onClose }) => {
         {tipped ? (
           <div className="p-4 rounded-2xl bg-[var(--ql-surface)] text-xs space-y-1">
             <p className="font-semibold text-[var(--ql-text)]">Thank you for supporting Quietline!</p>
-            <p className="text-[var(--ql-muted)]">Local demo tip noted—zero payment records stored.</p>
+            <p className="text-[var(--ql-muted)]">
+              Zero payment records or identity profiles are stored—early access stays 100% free.
+            </p>
           </div>
         ) : (
           <div className="flex items-center justify-end gap-2 pt-1">

@@ -287,8 +287,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const relayStatusText = cometConnected
     ? 'Live CometChat + Agora Relay'
     : config.cometChatConfigured || config.agoraConfigured
-    ? 'Hybrid Relay Ready'
-    : 'Local Ephemeral Preview';
+    ? 'Relay Keys Configured'
+    : 'Local Ephemeral Mode';
 
   const subPageTitles: Record<SettingsSubPage, string> = {
     main: 'Settings',
@@ -485,13 +485,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[var(--ql-muted)]">Messaging Transport</span>
                       <span className="text-[var(--ql-text)]">
-                        {cometConnected ? 'CometChat Live Socket' : 'Local Ephemeral Store'}
+                        {cometConnected ? 'CometChat Live Socket' : 'CometChat Disconnected'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[var(--ql-muted)]">Voice Transport</span>
                       <span className="text-[var(--ql-text)]">
-                        {config.agoraConfigured ? 'Agora RTC Ready' : 'Preview Audio'}
+                        {config.agoraConfigured ? 'Agora RTC Ready' : 'Not Configured'}
                       </span>
                     </div>
                   </div>

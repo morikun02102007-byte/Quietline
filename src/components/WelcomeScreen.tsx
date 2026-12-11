@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, Dices, ShieldCheck } from 'lucide-react';
-import { generateRandomAlias } from '../data/mockHumanData';
+import { generateRandomAlias } from '../data/constants';
 import { BrandLogo } from './BrandLogo';
 
 interface WelcomeScreenProps {

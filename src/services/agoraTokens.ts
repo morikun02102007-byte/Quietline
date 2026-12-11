@@ -37,7 +37,7 @@ export async function fetchAgoraTokens(
         throw new Error(errBody.error || `Agora token rate-limited (${res.status})`);
       }
       console.warn(
-        `[Quietline Agora] /api/agora/token returned ${res.status}; running in local preview mode.`
+        `[Quietline Agora] /api/agora/token returned ${res.status}; voice relay unavailable.`
       );
       return {
         configured: false,
@@ -55,7 +55,7 @@ export async function fetchAgoraTokens(
       throw err;
     }
     console.warn(
-      '[Quietline Agora] Token endpoint unavailable; running in local preview mode.',
+      '[Quietline Agora] Token endpoint unavailable.',
       err instanceof Error ? err.message : ''
     );
     return {

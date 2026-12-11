@@ -87,8 +87,6 @@ export interface Conversation {
   sourceLabel: string;
   lastActivityAt: number;
   messages: Message[];
-  replyScript: string[];
-  replyCursor: number;
 }
 
 export interface VoiceCallState {
@@ -99,7 +97,7 @@ export interface VoiceCallState {
   startedAt: number;
   isMuted: boolean;
   isSpeaker: boolean;
-  status?: 'connecting' | 'connected' | 'preview';
+  status?: 'connecting' | 'connected' | 'unavailable';
   remoteConnected?: boolean;
 }
 
@@ -114,12 +112,6 @@ export interface MoodRoomOption {
   tag: MoodTag;
   title: string;
   description: string;
-  onlineHumans: number;
-  samplePeers: {
-    alias: string;
-    openingLine: string;
-    replies: string[];
-  }[];
 }
 
 export type AppThemeId = 'pitch_black' | 'midnight_dark' | 'clean_light';

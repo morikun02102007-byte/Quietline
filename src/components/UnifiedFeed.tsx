@@ -73,7 +73,7 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
             </p>
             <p className="text-sm text-[var(--ql-muted)] max-w-sm mx-auto leading-relaxed">
               {conversations.length === 0
-                ? 'Tap + below to start a private chat, group, community, or invite link—100% human-to-human.'
+                ? 'No active sessions yet. Tap + to start a private chat, create a group, or join a Mood Room.'
                 : 'Try searching a different alias, group, or community name.'}
             </p>
           </div>

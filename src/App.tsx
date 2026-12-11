@@ -14,7 +14,6 @@ import {
   ReportModal,
   SafetyHashModal,
   TipModal,
-  WipeConfirmModal,
 } from './components/Modals';
 import { SettingsView } from './components/SettingsView';
 import { UnifiedFeed } from './components/UnifiedFeed';
@@ -27,11 +26,10 @@ import {
 } from './context/SettingsContext';
 import {
   MOOD_ROOMS,
-  createInitialConversations,
   generateSafetyBlocks,
   generateSafetyHash,
   getTimerDurationMs,
-} from './data/mockHumanData';
+} from './data/constants';
 import { agoraRtcService } from './services/agoraRtc';
 import { sanitizeChannelId } from './services/agoraTokens';
 import {
@@ -86,33 +84,6 @@ function isCometGroupTarget(kind: ConversationKind, targetId: string): boolean {
   );
 }
 
-function createInitialMessageRequests(): MessageRequestItem[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'req-comm-lumen',
-      channelId: 'ql-req-lumen-19',
-      peerAlias: 'Lumen-19',
-      avatarSeed: 'Lumen-19-request',
-      sourceLabel: 'Community · Night Owls & Insomnia',
-      previewText: 'Saw your note in the room—want to switch to a quiet 1-on-1 thread?',
-      receivedAt: now - 4 * 60 * 1000,
-      isLiveChannel: false,
-      timer: '5m',
-    },
-    {
-      id: 'req-inv-cedar',
-      channelId: 'ql-req-cedar-wav',
-      peerAlias: 'Cedar.wav',
-      avatarSeed: 'Cedar-wav-request',
-      sourceLabel: 'Invite Link',
-      previewText: 'Opened your Quietline invite link. Ready to chat whenever you are.',
-      receivedAt: now - 17 * 60 * 1000,
-      isLiveChannel: false,
-      timer: '1h',
-    },
-  ];
-}
 
 function trimCommunityMessages(
   kind: ConversationKind,
@@ -141,12 +112,9 @@ export default function App() {
   const [pendingInvite, setPendingInvite] = useState<ParsedInvite | null>(() =>
     parseInviteFromUrl()
   );
-  const [conversations, setConversations] = useState<Conversation[]>(() =>
-    createInitialConversations()
-  );
-  const [messageRequests, setMessageRequests] = useState<MessageRequestItem[]>(() =>
-    createInitialMessageRequests()
-  );
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [messageRequests, setMessageRequests] = useState<MessageRequestItem[]>([]);
+  const [moodRoomCounts, setMoodRoomCounts] = useState<Partial<Record<MoodTag, number>>>({});
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [now, setNow] = useState(() => Date.now());
@@ -160,7 +128,7 @@ export default function App() {
     startedAt: 0,
     isMuted: false,
     isSpeaker: false,
-    status: 'preview',
+    status: 'unavailable',
     remoteConnected: false,
   });
 
@@ -177,7 +145,6 @@ export default function App() {
     mode: 'danger',
   });
   const [showTipModal, setShowTipModal] = useState(false);
-  const [showWipeModal, setShowWipeModal] = useState(false);
   const [showSettings, setShowSettings] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.location.pathname === '/settings';
@@ -191,7 +158,6 @@ export default function App() {
     return null;
   });
 
-  const pendingTimeoutsRef = useRef<number[]>([]);
   const activeConvIdRef = useRef<string | null>(null);
   const conversationsRef = useRef<Conversation[]>(conversations);
   const sessionRef = useRef(session);
@@ -237,7 +203,7 @@ export default function App() {
         startedAt: 0,
         isMuted: false,
         isSpeaker: false,
-        status: 'preview',
+        status: 'unavailable',
         remoteConnected: false,
       });
     }
@@ -281,11 +247,21 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      pendingTimeoutsRef.current.forEach((t) => window.clearTimeout(t));
       void agoraRtcService.leaveVoiceCall();
-      void cometChatService.disconnect();
+      void cometChatService.disconnect(false);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showMoodRoomModal || !cometConnected || !cometChatService.connected) return;
+    let active = true;
+    void cometChatService.fetchMoodRoomCounts(MOOD_ROOMS.map((r) => r.tag)).then((counts) => {
+      if (active) setMoodRoomCounts(counts);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showMoodRoomModal, cometConnected]);
 
   const openOrJoinChannelConversation = useCallback(
     async (opts: {
@@ -339,8 +315,6 @@ export default function App() {
               reactions: [],
             },
           ],
-          replyScript: [],
-          replyCursor: 0,
         };
         resolvedConv = created;
         return [created, ...prev];
@@ -553,8 +527,6 @@ export default function App() {
                   reactions: [],
                 },
               ],
-              replyScript: [],
-              replyCursor: 0,
             };
             return [createdConv, ...prev];
           }
@@ -734,26 +706,37 @@ export default function App() {
     });
 
     let cancelled = false;
-    cometChatService.connect(session.sessionCode, session.alias).then(async (ok) => {
-      if (cancelled || !ok) return;
-      setCometConnected(true);
-      const liveList = await cometChatService.fetchConversations();
-      if (cancelled || liveList.length === 0) return;
+    cometChatService
+      .connect(session.sessionCode, session.alias, {
+        appId: config.cometChatAppId,
+        region: config.cometChatRegion,
+      })
+      .then(async (ok) => {
+        if (cancelled || !ok) return;
+        setCometConnected(true);
+        const liveList = await cometChatService.fetchConversations();
+        if (cancelled || liveList.length === 0) return;
 
-      setConversations((prev) => {
-        const existingIds = new Set(prev.map((c) => sanitizeCometId(c.channelId || c.id)));
-        const fresh = liveList.filter(
-          (item) => !existingIds.has(sanitizeCometId(item.channelId || item.id))
-        );
-        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+        setConversations((prev) => {
+          const existingIds = new Set(prev.map((c) => sanitizeCometId(c.channelId || c.id)));
+          const fresh = liveList.filter(
+            (item) => !existingIds.has(sanitizeCometId(item.channelId || item.id))
+          );
+          return fresh.length > 0 ? [...fresh, ...prev] : prev;
+        });
       });
-    });
 
     return () => {
       cancelled = true;
     };
-    // Only reconnect when session identity changes
-  }, [session?.sessionCode, session?.alias, openOrJoinChannelConversation]);
+    // Reconnect silently when session identity or runtime CometChat hints change
+  }, [
+    session?.sessionCode,
+    session?.alias,
+    config.cometChatAppId,
+    config.cometChatRegion,
+    openOrJoinChannelConversation,
+  ]);
 
   // Auto-join /?invite=uid|channelId once authenticated
   useEffect(() => {
@@ -814,8 +797,8 @@ export default function App() {
   const handleEnterSession = async (alias: string, isAdultConfirmed: boolean) => {
     const created = await enterAsGuest(alias, isAdultConfirmed);
     if (created) {
-      setConversations(createInitialConversations());
-      setMessageRequests(createInitialMessageRequests());
+      setConversations([]);
+      setMessageRequests([]);
       setActiveConversationId(null);
       setSearchQuery('');
     }
@@ -867,83 +850,6 @@ export default function App() {
     }
   };
 
-  const scheduleDemoPeerReply = (conversationId: string) => {
-    const typingStart = window.setTimeout(() => {
-      if (!settingsRef.current.privacy.typingIndicators) return;
-      setConversations((prev) =>
-        prev.map((c) => (c.id === conversationId ? { ...c, isTyping: true } : c))
-      );
-    }, 650);
-
-    const replyDeliver = window.setTimeout(() => {
-      const deliverAt = Date.now();
-      let deliveredSender = '';
-      let deliveredText = '';
-      let deliveredConvKind: ConversationKind = 'direct';
-
-      setConversations((prev) =>
-        prev.map((c) => {
-          if (c.id !== conversationId || c.replyScript.length === 0) {
-            return c.id === conversationId ? { ...c, isTyping: false } : c;
-          }
-          const idx = c.replyCursor % c.replyScript.length;
-          const rawReply =
-            c.replyScript[idx] ?? 'Got it—glad we can talk directly without any noise.';
-          let senderLabel: string | undefined;
-          let text = rawReply;
-          if (c.kind !== 'direct' && rawReply.includes(': ')) {
-            const splitIdx = rawReply.indexOf(': ');
-            senderLabel = rawReply.slice(0, splitIdx);
-            text = rawReply.slice(splitIdx + 2);
-          }
-          deliveredSender = senderLabel || c.peerAlias;
-          deliveredText = text;
-          deliveredConvKind = c.kind;
-          const durationMs = getTimerDurationMs(c.timer);
-          const replyMsg: Message = {
-            id: `msg-${deliverAt}-${Math.random().toString(36).slice(2, 6)}`,
-            sender: 'peer',
-            senderLabel,
-            text,
-            createdAt: deliverAt,
-            expiresAt: durationMs ? deliverAt + durationMs : null,
-            reactions: [],
-          };
-          const updatedMsgs = trimCommunityMessages(
-            c.kind,
-            [...c.messages, replyMsg],
-            settingsRef.current.conversations.autoTrimCommunities
-          );
-          const isOpen = activeConvIdRef.current === c.id;
-          return {
-            ...c,
-            isTyping: false,
-            unreadCount: isOpen ? 0 : c.unreadCount + 1,
-            lastActivityAt: deliverAt,
-            replyCursor: c.replyCursor + 1,
-            messages: updatedMsgs,
-          };
-        })
-      );
-
-      if (deliveredText) {
-        const s = settingsRef.current;
-        const visibleThread =
-          activeConvIdRef.current === conversationId && !document.hidden;
-        if (s.notifications.soundEffects && (!visibleThread || s.notifications.soundWhenOpen)) {
-          playMessageChime();
-        }
-        if (s.notifications.pushNotifications && (!visibleThread || deliveredConvKind === 'direct')) {
-          if (!visibleThread) {
-            triggerLocalNotification(deliveredSender, deliveredText, s.notifications.contentMode);
-          }
-        }
-      }
-    }, 2000);
-
-    pendingTimeoutsRef.current.push(typingStart, replyDeliver);
-  };
-
   const handleSendMessage = (conversationId: string, text: string) => {
     const sentAt = Date.now();
     const tempId = `msg-${sentAt}-${Math.random().toString(36).slice(2, 6)}`;
@@ -973,26 +879,36 @@ export default function App() {
       })
     );
 
-    if (targetConv && session && cometChatService.connected && targetConv.isLiveChannel) {
+    if (targetConv && session && targetConv.isLiveChannel) {
       const targetId = sanitizeCometId(targetConv.channelId || targetConv.id);
       const isGrp = isCometGroupTarget(targetConv.kind, targetId);
-      void cometChatService
-        .sendTextMessage(targetId, isGrp, text, targetConv.timer)
-        .then((realId) => {
-          if (!realId) return;
-          setConversations((prev) =>
-            prev.map((c) =>
-              c.id === conversationId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) => (m.id === tempId ? { ...m, id: realId } : m)),
-                  }
-                : c
-            )
-          );
-        });
-    } else if (targetConv && !targetConv.isLiveChannel && targetConv.replyScript.length > 0) {
-      scheduleDemoPeerReply(conversationId);
+      const dispatchLive = async () => {
+        if (!cometChatService.connected) {
+          await cometChatService.connect(session.sessionCode, session.alias, {
+            appId: config.cometChatAppId,
+            region: config.cometChatRegion,
+          });
+        }
+        if (!cometChatService.connected) return;
+        const realId = await cometChatService.sendTextMessage(
+          targetId,
+          isGrp,
+          text,
+          targetConv.timer
+        );
+        if (!realId) return;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) => (m.id === tempId ? { ...m, id: realId } : m)),
+                }
+              : c
+          )
+        );
+      };
+      void dispatchLive();
     }
   };
 
@@ -1064,7 +980,7 @@ export default function App() {
         startedAt: 0,
         isMuted: false,
         isSpeaker: false,
-        status: 'preview',
+        status: 'unavailable',
         remoteConnected: false,
       });
     }
@@ -1094,7 +1010,7 @@ export default function App() {
         startedAt: 0,
         isMuted: false,
         isSpeaker: false,
-        status: 'preview',
+        status: 'unavailable',
         remoteConnected: false,
       });
     }
@@ -1116,43 +1032,39 @@ export default function App() {
     }
   };
 
-  const handleCreateDirectChat = (peerAlias: string, timer: DisappearTimer) => {
-    const cleanInput = sanitizeCometId(peerAlias);
-    const isLive = cometConnected || config.cometChatConfigured;
+  const handleCreateDirectChat = (peerId: string, timer: DisappearTimer) => {
+    const cleanInput = sanitizeCometId(peerId);
 
     void openOrJoinChannelConversation({
       channelId: cleanInput,
       kind: 'direct',
-      peerAlias,
+      peerAlias: peerId,
       timer,
       sourceLabel: '1-on-1 Direct',
-      systemNotice: `Direct 1-on-1 chat with ${peerAlias} · 100% Human`,
-      isLiveChannel: isLive,
+      systemNotice: `Direct 1-on-1 chat with ${peerId} · 100% Human`,
+      isLiveChannel: true,
     });
   };
 
   const handleCreateGroup = (
     groupName: string,
-    memberAliases: string[],
+    memberIds: string[],
     timer: DisappearTimer
   ) => {
     const createdAt = Date.now();
     const channelId = sanitizeCometId(
       `ql-grp-${groupName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${createdAt.toString(36)}`
     );
-    const totalHumans = memberAliases.length + 1;
-    const firstSpeaker = memberAliases[0] ?? 'Maren_04';
-    const isLive = cometConnected || config.cometChatConfigured;
 
     const newGroup: Conversation = {
       id: channelId,
       channelId,
-      isLiveChannel: isLive,
+      isLiveChannel: true,
       kind: 'group',
       peerAlias: groupName,
-      memberCount: isLive ? 1 : totalHumans,
+      memberCount: 1,
       onlineCount: 1,
-      members: isLive ? ['You'] : [...memberAliases, 'You'],
+      members: ['You'],
       avatarSeed: `${groupName}-${createdAt}`,
       safetyHash: generateSafetyHash(),
       safetyNumbers: generateSafetyBlocks(),
@@ -1167,21 +1079,15 @@ export default function App() {
         {
           id: `sys-${createdAt}`,
           sender: 'system',
-          text: isLive
-            ? `Live group created — share invite link from ••• menu to add peers`
-            : `Encrypted group created with ${memberAliases.join(', ')}`,
+          text:
+            memberIds.length > 0
+              ? `Live group created (${memberIds.join(', ')}) — share invite link from ••• menu to add peers`
+              : 'Live group created — share invite link from ••• menu to add peers',
           createdAt,
           expiresAt: null,
           reactions: [],
         },
       ],
-      replyScript: isLive
-        ? []
-        : [
-            `${firstSpeaker}: Sounds good to everyone here!`,
-            `${memberAliases[1] ?? firstSpeaker}: Ready whenever you are.`,
-          ],
-      replyCursor: 0,
     };
 
     setConversations((prev) => [newGroup, ...prev]);
@@ -1204,12 +1110,11 @@ export default function App() {
     const createdAt = Date.now();
     const slug = topicName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'topic';
     const channelId = sanitizeCometId(`ql-comm-${slug}-${createdAt.toString(36)}`);
-    const isLive = cometConnected || config.cometChatConfigured;
 
     const newCommunity: Conversation = {
       id: channelId,
       channelId,
-      isLiveChannel: isLive,
+      isLiveChannel: true,
       kind: 'community',
       peerAlias: topicName,
       memberCount: 1,
@@ -1235,13 +1140,6 @@ export default function App() {
           reactions: [],
         },
       ],
-      replyScript: isLive
-        ? []
-        : [
-            'Alder-77: Just wandered into this community—great topic!',
-            'Nora.m: Zero algorithmic noise here, love it.',
-          ],
-      replyCursor: 0,
     };
 
     setConversations((prev) => [newCommunity, ...prev]);
@@ -1273,7 +1171,7 @@ export default function App() {
       timer,
       sourceLabel: 'Invite Link',
       systemNotice: `One-time invite room ready (${safeChannel}) — waiting for your friend to open the link`,
-      isLiveChannel: cometConnected || config.cometChatConfigured,
+      isLiveChannel: true,
     });
   };
 
@@ -1282,106 +1180,68 @@ export default function App() {
     if (!rate.allowed) {
       throw new Error(rate.error);
     }
+    if (!session) {
+      throw new Error('Start a session before entering a live Mood Room.');
+    }
+    if (!cometChatService.connected) {
+      await cometChatService.connect(session.sessionCode, session.alias, {
+        appId: config.cometChatAppId,
+        region: config.cometChatRegion,
+      });
+    }
+    if (!cometChatService.connected) {
+      throw new Error(
+        'Live Mood Rooms require an active CometChat connection. Check CometChat keys in your environment.'
+      );
+    }
+
     const slug = slugMoodTag(tag);
+    const lobbyInfo = await cometChatService.findOnlineMoodPeer(tag);
+    const lobbyGuid = lobbyInfo?.lobbyGuid || sanitizeCometId(`ql-mood-${slug}`);
+    moodQueueRef.current = { tag, lobbyChannel: lobbyGuid };
 
-    if (session && cometChatService.connected) {
-      const lobbyInfo = await cometChatService.findOnlineMoodPeer(tag);
-      const lobbyGuid = lobbyInfo?.lobbyGuid || sanitizeCometId(`ql-mood-${slug}`);
-      moodQueueRef.current = { tag, lobbyChannel: lobbyGuid };
-
-      const myUid = sanitizeCometId(session.sessionCode);
-      if (lobbyInfo && lobbyInfo.uid && myUid < lobbyInfo.uid) {
-        const pairChannel = sanitizeCometId(`ql-pair-${slug}-${Date.now().toString(36)}`);
-        moodQueueRef.current = null;
-        await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_pair', {
-          targetUid: lobbyInfo.uid,
-          channelId: pairChannel,
-          peerAlias: session.alias,
-          mood: tag,
-        });
-        await cometChatService.leaveGroup(lobbyGuid);
-        await openOrJoinChannelConversation({
-          channelId: pairChannel,
-          kind: 'direct',
-          peerAlias: lobbyInfo.alias,
-          timer: '5m',
-          sourceLabel: tag,
-          systemNotice: `Matched live with ${lobbyInfo.alias} in ${tag} · 100% Human`,
-          isLiveChannel: true,
-        });
-        return;
-      }
-
-      await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_seek', {
-        senderId: myUid,
-        senderAlias: session.alias,
+    const myUid = sanitizeCometId(session.sessionCode);
+    if (lobbyInfo && lobbyInfo.uid && myUid < lobbyInfo.uid) {
+      const pairChannel = sanitizeCometId(`ql-pair-${slug}-${Date.now().toString(36)}`);
+      moodQueueRef.current = null;
+      await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_pair', {
+        targetUid: lobbyInfo.uid,
+        channelId: pairChannel,
+        peerAlias: session.alias,
         mood: tag,
       });
-
-      await new Promise((resolve) => window.setTimeout(resolve, 1400));
-
-      if (!moodQueueRef.current) return;
-
+      await cometChatService.leaveGroup(lobbyGuid);
       await openOrJoinChannelConversation({
-        channelId: lobbyGuid,
-        kind: 'group',
-        peerAlias: `${tag} Room`,
+        channelId: pairChannel,
+        kind: 'direct',
+        peerAlias: lobbyInfo.alias,
         timer: '5m',
         sourceLabel: tag,
-        systemNotice: `Joined live ${tag} room — messages sent here reach anyone online in ${tag}`,
+        systemNotice: `Matched live with ${lobbyInfo.alias} in ${tag} · 100% Human`,
         isLiveChannel: true,
       });
       return;
     }
 
-    // Preview fallback when CometChat keys are not yet configured
-    await new Promise((resolve) => window.setTimeout(resolve, 450));
-    const matchedAt = Date.now();
-    const room = MOOD_ROOMS.find((r) => r.tag === tag) ?? MOOD_ROOMS[0];
-    const candidate =
-      room.samplePeers[Math.floor(Math.random() * room.samplePeers.length)];
-    const defaultTimer: DisappearTimer = '5m';
-    const durationMs = getTimerDurationMs(defaultTimer)!;
+    await cometChatService.sendCustomSignal(lobbyGuid, true, 'mood_seek', {
+      senderId: myUid,
+      senderAlias: session.alias,
+      mood: tag,
+    });
 
-    const newConv: Conversation = {
-      id: `conv-mood-${matchedAt}`,
-      isLiveChannel: false,
-      kind: 'direct',
-      peerAlias: candidate.alias,
-      avatarSeed: `${candidate.alias}-${matchedAt}`,
-      safetyHash: generateSafetyHash(),
-      safetyNumbers: generateSafetyBlocks(),
-      isVerified: false,
-      isOnline: true,
-      isTyping: false,
-      unreadCount: 0,
-      timer: defaultTimer,
+    await new Promise((resolve) => window.setTimeout(resolve, 1400));
+
+    if (!moodQueueRef.current) return;
+
+    await openOrJoinChannelConversation({
+      channelId: lobbyGuid,
+      kind: 'group',
+      peerAlias: `${tag} Room`,
+      timer: '5m',
       sourceLabel: tag,
-      lastActivityAt: matchedAt,
-      messages: [
-        {
-          id: `sys-${matchedAt}`,
-          sender: 'system',
-          text: `Preview match with ${candidate.alias} in ${tag} · Configure CometChat keys for live P2P matching`,
-          createdAt: matchedAt,
-          expiresAt: null,
-          reactions: [],
-        },
-        {
-          id: `msg-${matchedAt}`,
-          sender: 'peer',
-          text: candidate.openingLine,
-          createdAt: matchedAt,
-          expiresAt: matchedAt + durationMs,
-          reactions: [],
-        },
-      ],
-      replyScript: candidate.replies,
-      replyCursor: 0,
-    };
-
-    setConversations((prev) => [newConv, ...prev]);
-    setActiveConversationId(newConv.id);
+      systemNotice: `Joined live ${tag} room — messages sent here reach anyone online in ${tag}`,
+      isLiveChannel: true,
+    });
   };
 
   const handleToggleVerified = (id: string) => {
@@ -1463,7 +1323,7 @@ export default function App() {
       startedAt: 0,
       isMuted: false,
       isSpeaker: false,
-      status: 'preview',
+      status: 'unavailable',
       remoteConnected: false,
     });
   };
@@ -1575,14 +1435,14 @@ export default function App() {
       startedAt: 0,
       isMuted: false,
       isSpeaker: false,
-      status: 'preview',
+      status: 'unavailable',
       remoteConnected: false,
     });
   };
 
   const handleWipeAndExit = async () => {
     handleWipeStay();
-    await cometChatService.disconnect();
+    await cometChatService.disconnect(true);
     await wipeAndSignOut();
   };
 
@@ -1653,15 +1513,27 @@ export default function App() {
             reactions: [],
           },
         ],
-        replyScript: [
-          'Glad you accepted! Good to connect directly without any algorithmic noise.',
-          'Whenever you want to wrap up, the disappearing timer handles everything.',
-        ],
-        replyCursor: 0,
       };
       return [acceptedConv, ...prev];
     });
     setActiveConversationId(safeChannel);
+    if (cometChatService.connected) {
+      void cometChatService.fetchMessages(safeChannel, false, req.timer).then((history) => {
+        if (history.length === 0) return;
+        setConversations((prev) =>
+          prev.map((c) => {
+            if (c.id !== safeChannel) return c;
+            const existingIds = new Set(c.messages.map((m) => m.id));
+            return {
+              ...c,
+              messages: [...c.messages, ...history.filter((h) => !existingIds.has(h.id))].sort(
+                (a, b) => a.createdAt - b.createdAt
+              ),
+            };
+          })
+        );
+      });
+    }
   };
 
   const handleDeclineRequest = (requestId: string) => {
@@ -1885,6 +1757,7 @@ export default function App() {
       <MoodRoomModal
         isOpen={showMoodRoomModal}
         onClose={() => setShowMoodRoomModal(false)}
+        liveCounts={moodRoomCounts}
         onMatchHuman={handleMatchMoodHuman}
       />
 
@@ -1908,13 +1781,6 @@ export default function App() {
       />
 
       <TipModal isOpen={showTipModal} onClose={() => setShowTipModal(false)} />
-
-      <WipeConfirmModal
-        isOpen={showWipeModal}
-        onClose={() => setShowWipeModal(false)}
-        onWipeStay={handleWipeStay}
-        onWipeAndExit={() => void handleWipeAndExit()}
-      />
     </div>
   );
 }

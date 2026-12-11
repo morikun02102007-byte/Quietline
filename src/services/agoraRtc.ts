@@ -22,9 +22,9 @@ class AgoraRtcService {
     channelName: string,
     uid: string,
     callbacks?: RtcCallbacks
-  ): Promise<'connected' | 'preview'> {
+  ): Promise<'connected' | 'unavailable'> {
     if (typeof window === 'undefined') {
-      return 'preview';
+      return 'unavailable';
     }
 
     await this.leaveVoiceCall();
@@ -33,7 +33,7 @@ class AgoraRtcService {
     try {
       const tokenResp = await fetchAgoraTokens(safeChannel, uid, 'publisher');
       if (!tokenResp.configured || !tokenResp.appId || !tokenResp.rtcToken) {
-        return 'preview';
+        return 'unavailable';
       }
 
       const { default: AgoraRTC } = await import('agora-rtc-sdk-ng');
@@ -82,7 +82,7 @@ class AgoraRtcService {
       const msg = err instanceof Error ? err.message : 'Voice call unavailable';
       callbacks?.onError?.(msg);
       await this.leaveVoiceCall();
-      return 'preview';
+      return 'unavailable';
     }
   }
 

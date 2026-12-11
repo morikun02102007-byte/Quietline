@@ -13,7 +13,7 @@ import {
   generateSafetyBlocks,
   generateSafetyHash,
   getTimerDurationMs,
-} from '../data/mockHumanData';
+} from '../data/constants';
 import type { Conversation, ConversationKind, DisappearTimer, Message, MoodTag } from '../types/chat';
 
 export interface CometChatAuthResponse {
@@ -53,10 +53,41 @@ export interface CometChatServiceListeners {
 }
 
 const LISTENER_ID = 'quietline-cometchat-listener';
+const COMET_TOKEN_STORAGE_KEY = 'cometchat_auth_token';
+const COMET_UID_STORAGE_KEY = 'cometchat_auth_uid';
 
 export function sanitizeCometId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '-').replace(/-+/g, '-').slice(0, 60);
   return cleaned || `ql-${Date.now().toString(36)}`;
+}
+
+function readStoredCometToken(uid: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const storedUid = window.localStorage.getItem(COMET_UID_STORAGE_KEY);
+    const token = window.localStorage.getItem(COMET_TOKEN_STORAGE_KEY);
+    if (storedUid === uid && token) {
+      return token;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeStoredCometToken(uid: string | null, token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!uid || !token) {
+      window.localStorage.removeItem(COMET_TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(COMET_UID_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(COMET_UID_STORAGE_KEY, uid);
+      window.localStorage.setItem(COMET_TOKEN_STORAGE_KEY, token);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 class CometChatService {
@@ -116,7 +147,44 @@ class CometChatService {
     }
   }
 
-  public async connect(uid: string, alias: string): Promise<boolean> {
+  private async loginWithToken(
+    CometChat: typeof CometChatType,
+    appId: string,
+    region: string,
+    uid: string,
+    authToken: string
+  ): Promise<void> {
+    const appSettings = new CometChat.AppSettingsBuilder()
+      .subscribePresenceForAllUsers()
+      .setRegion(region)
+      .autoEstablishSocketConnection(true)
+      .build();
+
+    await CometChat.init(appId, appSettings);
+
+    const existingUser = await CometChat.getLoggedinUser().catch(() => null);
+    if (existingUser && existingUser.getUid() !== uid) {
+      await CometChat.logout().catch(() => {});
+    }
+
+    if (!existingUser || existingUser.getUid() !== uid) {
+      const ccAny = CometChat as unknown as {
+        loginWithAuthToken?: (token: string) => Promise<CCUser>;
+        login: (token: string) => Promise<CCUser>;
+      };
+      if (typeof ccAny.loginWithAuthToken === 'function') {
+        await ccAny.loginWithAuthToken(authToken);
+      } else {
+        await CometChat.login(authToken);
+      }
+    }
+  }
+
+  public async connect(
+    uid: string,
+    alias: string,
+    hints?: { appId?: string | null; region?: string | null }
+  ): Promise<boolean> {
     if (typeof window === 'undefined') {
       return false;
     }
@@ -133,6 +201,38 @@ class CometChatService {
 
     this.connectPromise = (async () => {
       try {
+        const mod = await import('@cometchat/chat-sdk-javascript');
+        const CometChat = mod.CometChat;
+
+        // 1. Silent auto-reconnect using persisted cometchat_auth_token
+        const storedToken = readStoredCometToken(safeUid);
+        const hintAppId =
+          hints?.appId ||
+          (import.meta.env.NEXT_PUBLIC_COMETCHAT_APP_ID as string | undefined) ||
+          (import.meta.env.VITE_COMETCHAT_APP_ID as string | undefined) ||
+          null;
+        const hintRegion =
+          hints?.region ||
+          (import.meta.env.NEXT_PUBLIC_COMETCHAT_REGION as string | undefined) ||
+          (import.meta.env.VITE_COMETCHAT_REGION as string | undefined) ||
+          null;
+
+        if (storedToken && hintAppId && hintRegion) {
+          try {
+            await this.loginWithToken(CometChat, hintAppId, hintRegion.toLowerCase(), safeUid, storedToken);
+            this.sdk = CometChat;
+            this.currentUid = safeUid;
+            this.isLoggedIn = true;
+            this.registerListeners(CometChat);
+            this.listeners?.onConnectionChange?.(true);
+            return true;
+          } catch {
+            // Token expired or invalid; clear and request fresh auth token below
+            writeStoredCometToken(null, null);
+          }
+        }
+
+        // 2. Fetch fresh auth token from /api/cometchat/auth and persist to localStorage
         const res = await fetch('/api/cometchat/auth', {
           method: 'POST',
           headers: {
@@ -147,45 +247,25 @@ class CometChatService {
         });
 
         if (!res.ok) {
-          console.info(`[CometChat] /api/cometchat/auth returned ${res.status}; running local preview mode.`);
+          console.info(`[CometChat] /api/cometchat/auth returned ${res.status}.`);
           return false;
         }
 
         const authData = (await res.json()) as CometChatAuthResponse;
         if (!authData.configured || !authData.appId || !authData.region || !authData.authToken) {
-          console.info('[CometChat] Keys not configured; messaging running in local preview mode.');
+          console.info('[CometChat] Relay credentials not configured on server.');
           return false;
         }
 
-        const mod = await import('@cometchat/chat-sdk-javascript');
-        const CometChat = mod.CometChat;
+        await this.loginWithToken(
+          CometChat,
+          authData.appId,
+          authData.region,
+          authData.uid,
+          authData.authToken
+        );
 
-        const appSettings = new CometChat.AppSettingsBuilder()
-          .subscribePresenceForAllUsers()
-          .setRegion(authData.region)
-          .autoEstablishSocketConnection(true)
-          .build();
-
-        await CometChat.init(authData.appId, appSettings);
-
-        const existingUser = await CometChat.getLoggedinUser().catch(() => null);
-        if (existingUser && existingUser.getUid() !== authData.uid) {
-          await CometChat.logout().catch(() => {});
-        }
-
-        if (!existingUser || existingUser.getUid() !== authData.uid) {
-          // CometChat SDK v4 uses CometChat.login(authToken)
-          const ccAny = CometChat as unknown as {
-            loginWithAuthToken?: (token: string) => Promise<CCUser>;
-            login: (token: string) => Promise<CCUser>;
-          };
-          if (typeof ccAny.loginWithAuthToken === 'function') {
-            await ccAny.loginWithAuthToken(authData.authToken);
-          } else {
-            await CometChat.login(authData.authToken);
-          }
-        }
-
+        writeStoredCometToken(authData.uid, authData.authToken);
         this.sdk = CometChat;
         this.currentUid = authData.uid;
         this.isLoggedIn = true;
@@ -194,7 +274,7 @@ class CometChatService {
         return true;
       } catch (err) {
         console.warn(
-          '[CometChat] Initialization fell back to local preview mode:',
+          '[CometChat] Connection unavailable:',
           err instanceof Error ? err.message : err
         );
         this.isLoggedIn = false;
@@ -365,8 +445,6 @@ class CometChatService {
                   },
                 ]
               : [],
-            replyScript: [],
-            replyCursor: 0,
           });
         } else {
           const usr = target as CCUser;
@@ -406,8 +484,6 @@ class CometChatService {
                   },
                 ]
               : [],
-            replyScript: [],
-            replyCursor: 0,
           });
         }
       }
@@ -635,6 +711,28 @@ class CometChatService {
     }
   }
 
+  public async fetchMoodRoomCounts(tags: MoodTag[]): Promise<Partial<Record<MoodTag, number>>> {
+    if (!this.sdk || !this.isLoggedIn) return {};
+    try {
+      const CometChat = this.sdk;
+      const guids = tags.map((tag) => sanitizeCometId(`ql-mood-${tag.replace('#', '').toLowerCase()}`));
+      const onlineMap = (await CometChat.getOnlineGroupMemberCount(guids).catch(() => ({}))) as Record<
+        string,
+        number
+      >;
+      const result: Partial<Record<MoodTag, number>> = {};
+      tags.forEach((tag, idx) => {
+        const count = onlineMap[guids[idx]];
+        if (typeof count === 'number') {
+          result[tag] = count;
+        }
+      });
+      return result;
+    } catch {
+      return {};
+    }
+  }
+
   public async leaveGroup(guid: string): Promise<void> {
     if (!this.sdk || !this.isLoggedIn) return;
     try {
@@ -644,12 +742,16 @@ class CometChatService {
     }
   }
 
-  public async disconnect(): Promise<void> {
+  public async disconnect(clearPersistedToken = false): Promise<void> {
     const CometChat = this.sdk;
     this.sdk = null;
     this.isLoggedIn = false;
     this.currentUid = null;
     this.listeners?.onConnectionChange?.(false);
+
+    if (clearPersistedToken) {
+      writeStoredCometToken(null, null);
+    }
 
     if (CometChat) {
       try {

@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
-import { REACTION_EMOJIS, TIMER_OPTIONS } from '../data/mockHumanData';
+import { REACTION_EMOJIS, TIMER_OPTIONS } from '../data/constants';
 import { analyzeMessageSafety } from '../services/crisisDetector';
 import type {
   Conversation,

@@ -40,10 +40,10 @@ export const VoiceCallBar: React.FC<VoiceCallBarProps> = ({
   const statusLabel =
     call.status === 'connecting'
       ? 'Connecting anonymous voice...'
-      : call.status === 'preview'
+      : call.status === 'unavailable'
       ? call.isMuted
-        ? 'Mic muted · Preview Voice'
-        : 'Preview Voice (Set Agora keys for live P2P)'
+        ? 'Mic muted · Voice relay unconfigured'
+        : 'Voice relay unavailable (check Agora config)'
       : call.isMuted
       ? 'Mic muted · Agora RTC Audio'
       : call.remoteConnected

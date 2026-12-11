@@ -1,0 +1,6 @@
+{
+  "name": "Quietline",
+  "description": "Private Messaging. Zero Identity. Zero AI. Zero Trace. 100% human-to-human encrypted chat and anonymous voice calls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

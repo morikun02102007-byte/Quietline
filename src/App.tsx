@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppLockScreen } from './components/AppLockScreen';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
 import { CrisisFlowModal, type CrisisModalMode } from './components/CrisisFlowModal';
+import { LegalView, type LegalDocType } from './components/LegalView';
 import { MinimalHeader } from './components/MinimalHeader';
 import {
   CreateCommunityModal,
@@ -14,10 +16,15 @@ import {
   TipModal,
   WipeConfirmModal,
 } from './components/Modals';
+import { SettingsView } from './components/SettingsView';
 import { UnifiedFeed } from './components/UnifiedFeed';
 import { WelcomeScreen } from './components/WelcomeScreen';
-import { LegalView, type LegalDocType } from './components/LegalView';
 import { useAuthSession } from './context/AuthSessionContext';
+import {
+  playMessageChime,
+  triggerLocalNotification,
+  useSettings,
+} from './context/SettingsContext';
 import {
   MOOD_ROOMS,
   createInitialConversations,
@@ -38,6 +45,7 @@ import type {
   ConversationKind,
   DisappearTimer,
   Message,
+  MessageRequestItem,
   MoodTag,
   ReportReason,
   SafetyReportReceipt,
@@ -78,6 +86,44 @@ function isCometGroupTarget(kind: ConversationKind, targetId: string): boolean {
   );
 }
 
+function createInitialMessageRequests(): MessageRequestItem[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'req-comm-lumen',
+      channelId: 'ql-req-lumen-19',
+      peerAlias: 'Lumen-19',
+      avatarSeed: 'Lumen-19-request',
+      sourceLabel: 'Community · Night Owls & Insomnia',
+      previewText: 'Saw your note in the room—want to switch to a quiet 1-on-1 thread?',
+      receivedAt: now - 4 * 60 * 1000,
+      isLiveChannel: false,
+      timer: '5m',
+    },
+    {
+      id: 'req-inv-cedar',
+      channelId: 'ql-req-cedar-wav',
+      peerAlias: 'Cedar.wav',
+      avatarSeed: 'Cedar-wav-request',
+      sourceLabel: 'Invite Link',
+      previewText: 'Opened your Quietline invite link. Ready to chat whenever you are.',
+      receivedAt: now - 17 * 60 * 1000,
+      isLiveChannel: false,
+      timer: '1h',
+    },
+  ];
+}
+
+function trimCommunityMessages(
+  kind: ConversationKind,
+  messages: Message[],
+  enabled: boolean
+): Message[] {
+  if (!enabled || (kind !== 'group' && kind !== 'community')) return messages;
+  if (messages.length <= 50) return messages;
+  return messages.slice(-50);
+}
+
 export default function App() {
   const {
     config,
@@ -86,14 +132,20 @@ export default function App() {
     authError,
     session,
     enterAsGuest,
+    updateAlias,
     wipeAndSignOut,
   } = useAuthSession();
+
+  const { settings, isAppLocked, unlockApp, blockPeer, resetAllSettings } = useSettings();
 
   const [pendingInvite, setPendingInvite] = useState<ParsedInvite | null>(() =>
     parseInviteFromUrl()
   );
   const [conversations, setConversations] = useState<Conversation[]>(() =>
     createInitialConversations()
+  );
+  const [messageRequests, setMessageRequests] = useState<MessageRequestItem[]>(() =>
+    createInitialMessageRequests()
   );
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -112,7 +164,7 @@ export default function App() {
     remoteConnected: false,
   });
 
-  // Modals
+  // Modals & Full-Screen Views
   const [showNewMessageModal, setShowNewMessageModal] = useState(false);
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [showCreateCommunityModal, setShowCreateCommunityModal] = useState(false);
@@ -126,6 +178,10 @@ export default function App() {
   });
   const [showTipModal, setShowTipModal] = useState(false);
   const [showWipeModal, setShowWipeModal] = useState(false);
+  const [showSettings, setShowSettings] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/settings';
+  });
   const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(() => {
     if (typeof window === 'undefined') return null;
     const path = window.location.pathname;
@@ -139,6 +195,7 @@ export default function App() {
   const activeConvIdRef = useRef<string | null>(null);
   const conversationsRef = useRef<Conversation[]>(conversations);
   const sessionRef = useRef(session);
+  const settingsRef = useRef(settings);
   const moodQueueRef = useRef<{ tag: MoodTag; lobbyChannel: string } | null>(null);
 
   useEffect(() => {
@@ -154,8 +211,37 @@ export default function App() {
   }, [session]);
 
   useEffect(() => {
-    document.documentElement.classList.add('dark');
-  }, []);
+    settingsRef.current = settings;
+  }, [settings]);
+
+  // Enforce Auto-Trim Communities whenever toggled ON
+  useEffect(() => {
+    if (!settings.conversations.autoTrimCommunities) return;
+    setConversations((prev) =>
+      prev.map((c) => {
+        const trimmed = trimCommunityMessages(c.kind, c.messages, true);
+        return trimmed.length !== c.messages.length ? { ...c, messages: trimmed } : c;
+      })
+    );
+  }, [settings.conversations.autoTrimCommunities]);
+
+  // End active call if user disables Voice Calls in Privacy Settings
+  useEffect(() => {
+    if (!settings.privacy.voiceCalls && voiceCall.active) {
+      void agoraRtcService.leaveVoiceCall();
+      setVoiceCall({
+        active: false,
+        conversationId: null,
+        channelId: null,
+        peerAlias: '',
+        startedAt: 0,
+        isMuted: false,
+        isSpeaker: false,
+        status: 'preview',
+        remoteConnected: false,
+      });
+    }
+  }, [settings.privacy.voiceCalls, voiceCall.active]);
 
   // 1s live timer for disappearing messages (+ CometChat.deleteMessage purge on expiration)
   useEffect(() => {
@@ -287,8 +373,13 @@ export default function App() {
             prev.map((c) => {
               if (sanitizeCometId(c.channelId || c.id) !== safeChannel) return c;
               const existingIds = new Set(c.messages.map((m) => m.id));
-              const merged = [...c.messages, ...history.filter((h) => !existingIds.has(h.id))];
-              merged.sort((a, b) => a.createdAt - b.createdAt);
+              const merged = trimCommunityMessages(
+                c.kind,
+                [...c.messages, ...history.filter((h) => !existingIds.has(h.id))].sort(
+                  (a, b) => a.createdAt - b.createdAt
+                ),
+                settingsRef.current.conversations.autoTrimCommunities
+              );
               return { ...c, messages: merged };
             })
           );
@@ -338,9 +429,12 @@ export default function App() {
       },
       onTypingChange: (targetId, _isGroup, isTyping) => {
         const safeTarget = sanitizeCometId(targetId);
+        const allowTyping = settingsRef.current.privacy.typingIndicators;
         setConversations((prev) =>
           prev.map((c) =>
-            sanitizeCometId(c.channelId || c.id) === safeTarget ? { ...c, isTyping } : c
+            sanitizeCometId(c.channelId || c.id) === safeTarget
+              ? { ...c, isTyping: allowTyping ? isTyping : false }
+              : c
           )
         );
       },
@@ -355,6 +449,7 @@ export default function App() {
       onTextMessage: ({
         targetId,
         isGroup,
+        senderId,
         senderAlias,
         messageId,
         text,
@@ -362,7 +457,62 @@ export default function App() {
         sentAt,
       }) => {
         const safeTarget = sanitizeCometId(targetId);
+        const safeSender = sanitizeCometId(senderId);
+        const currentSettings = settingsRef.current;
+
+        // Drop incoming messages from blocked peers
+        const isBlocked = currentSettings.conversations.blockedPeers.some(
+          (p) => sanitizeCometId(p.id) === safeTarget || sanitizeCometId(p.id) === safeSender
+        );
+        if (isBlocked) return;
+
         const receivedAt = sentAt || Date.now();
+        const isExisting = conversationsRef.current.some(
+          (c) => sanitizeCometId(c.channelId || c.id) === safeTarget
+        );
+
+        // Route unsolicited 1-on-1 DMs to Message Requests when enabled
+        if (!isGroup && !isExisting && currentSettings.privacy.communityMessageRequests) {
+          setMessageRequests((prev) => {
+            const nextReq: MessageRequestItem = {
+              id: `req-${safeTarget}`,
+              channelId: safeTarget,
+              peerAlias: senderAlias,
+              avatarSeed: `${senderAlias}-${safeTarget}`,
+              sourceLabel: 'Direct Message Request',
+              previewText: text,
+              receivedAt,
+              isLiveChannel: true,
+              timer: timer || '5m',
+            };
+            const filtered = prev.filter((r) => r.channelId !== safeTarget);
+            return [nextReq, ...filtered];
+          });
+
+          if (currentSettings.notifications.soundEffects && (document.hidden || currentSettings.notifications.soundWhenOpen)) {
+            playMessageChime();
+          }
+          if (currentSettings.notifications.pushNotifications) {
+            triggerLocalNotification(senderAlias, text, currentSettings.notifications.contentMode);
+          }
+          return;
+        }
+
+        const isThreadVisible =
+          activeConvIdRef.current === safeTarget && typeof document !== 'undefined' && !document.hidden;
+
+        if (
+          currentSettings.notifications.soundEffects &&
+          (!isThreadVisible || currentSettings.notifications.soundWhenOpen)
+        ) {
+          playMessageChime();
+        }
+        if (currentSettings.notifications.pushNotifications && !isThreadVisible) {
+          triggerLocalNotification(senderAlias, text, currentSettings.notifications.contentMode);
+        }
+        if (activeConvIdRef.current === safeTarget && currentSettings.privacy.readReceipts && cometChatService.connected) {
+          void cometChatService.markAsRead(safeTarget, isGroup);
+        }
 
         setConversations((prev) => {
           const existingIdx = prev.findIndex(
@@ -425,6 +575,11 @@ export default function App() {
               reactions: [],
             };
             const isOpen = activeConvIdRef.current === c.id;
+            const updatedMessages = trimCommunityMessages(
+              c.kind,
+              [...c.messages, incomingMsg],
+              currentSettings.conversations.autoTrimCommunities
+            );
 
             return {
               ...c,
@@ -438,7 +593,7 @@ export default function App() {
                   : c.peerAlias,
               unreadCount: isOpen ? 0 : c.unreadCount + 1,
               lastActivityAt: receivedAt,
-              messages: [...c.messages, incomingMsg],
+              messages: updatedMessages,
             };
           });
         });
@@ -632,9 +787,18 @@ export default function App() {
     });
   }, [session, pendingInvite, openOrJoinChannelConversation]);
 
+  const visibleConversations = useMemo(() => {
+    const blockedSet = new Set(
+      settings.conversations.blockedPeers.map((p) => sanitizeCometId(p.id))
+    );
+    return conversations.filter(
+      (c) => !blockedSet.has(sanitizeCometId(c.channelId || c.id))
+    );
+  }, [conversations, settings.conversations.blockedPeers]);
+
   const activeConversation = useMemo(
-    () => conversations.find((c) => c.id === activeConversationId) ?? null,
-    [conversations, activeConversationId]
+    () => visibleConversations.find((c) => c.id === activeConversationId) ?? null,
+    [visibleConversations, activeConversationId]
   );
 
   const safetyModalConversation = useMemo(
@@ -651,6 +815,7 @@ export default function App() {
     const created = await enterAsGuest(alias, isAdultConfirmed);
     if (created) {
       setConversations(createInitialConversations());
+      setMessageRequests(createInitialMessageRequests());
       setActiveConversationId(null);
       setSearchQuery('');
     }
@@ -665,6 +830,9 @@ export default function App() {
     if (target && cometChatService.connected) {
       const targetId = sanitizeCometId(target.channelId || target.id);
       const isGrp = isCometGroupTarget(target.kind, targetId);
+      if (settings.privacy.readReceipts && target.isLiveChannel) {
+        void cometChatService.markAsRead(targetId, isGrp);
+      }
       if (isGrp) {
         void cometChatService.fetchGroupCounts(targetId).then((counts) => {
           if (!counts) return;
@@ -684,8 +852,13 @@ export default function App() {
             prev.map((c) => {
               if (c.id !== id) return c;
               const existingIds = new Set(c.messages.map((m) => m.id));
-              const merged = [...c.messages, ...history.filter((h) => !existingIds.has(h.id))];
-              merged.sort((a, b) => a.createdAt - b.createdAt);
+              const merged = trimCommunityMessages(
+                c.kind,
+                [...c.messages, ...history.filter((h) => !existingIds.has(h.id))].sort(
+                  (a, b) => a.createdAt - b.createdAt
+                ),
+                settingsRef.current.conversations.autoTrimCommunities
+              );
               return { ...c, messages: merged };
             })
           );
@@ -696,6 +869,7 @@ export default function App() {
 
   const scheduleDemoPeerReply = (conversationId: string) => {
     const typingStart = window.setTimeout(() => {
+      if (!settingsRef.current.privacy.typingIndicators) return;
       setConversations((prev) =>
         prev.map((c) => (c.id === conversationId ? { ...c, isTyping: true } : c))
       );
@@ -703,6 +877,10 @@ export default function App() {
 
     const replyDeliver = window.setTimeout(() => {
       const deliverAt = Date.now();
+      let deliveredSender = '';
+      let deliveredText = '';
+      let deliveredConvKind: ConversationKind = 'direct';
+
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== conversationId || c.replyScript.length === 0) {
@@ -718,6 +896,9 @@ export default function App() {
             senderLabel = rawReply.slice(0, splitIdx);
             text = rawReply.slice(splitIdx + 2);
           }
+          deliveredSender = senderLabel || c.peerAlias;
+          deliveredText = text;
+          deliveredConvKind = c.kind;
           const durationMs = getTimerDurationMs(c.timer);
           const replyMsg: Message = {
             id: `msg-${deliverAt}-${Math.random().toString(36).slice(2, 6)}`,
@@ -728,15 +909,36 @@ export default function App() {
             expiresAt: durationMs ? deliverAt + durationMs : null,
             reactions: [],
           };
+          const updatedMsgs = trimCommunityMessages(
+            c.kind,
+            [...c.messages, replyMsg],
+            settingsRef.current.conversations.autoTrimCommunities
+          );
+          const isOpen = activeConvIdRef.current === c.id;
           return {
             ...c,
             isTyping: false,
+            unreadCount: isOpen ? 0 : c.unreadCount + 1,
             lastActivityAt: deliverAt,
             replyCursor: c.replyCursor + 1,
-            messages: [...c.messages, replyMsg],
+            messages: updatedMsgs,
           };
         })
       );
+
+      if (deliveredText) {
+        const s = settingsRef.current;
+        const visibleThread =
+          activeConvIdRef.current === conversationId && !document.hidden;
+        if (s.notifications.soundEffects && (!visibleThread || s.notifications.soundWhenOpen)) {
+          playMessageChime();
+        }
+        if (s.notifications.pushNotifications && (!visibleThread || deliveredConvKind === 'direct')) {
+          if (!visibleThread) {
+            triggerLocalNotification(deliveredSender, deliveredText, s.notifications.contentMode);
+          }
+        }
+      }
     }, 2000);
 
     pendingTimeoutsRef.current.push(typingStart, replyDeliver);
@@ -762,7 +964,11 @@ export default function App() {
         return {
           ...c,
           lastActivityAt: sentAt,
-          messages: [...c.messages, newMsg],
+          messages: trimCommunityMessages(
+            c.kind,
+            [...c.messages, newMsg],
+            settingsRef.current.conversations.autoTrimCommunities
+          ),
         };
       })
     );
@@ -791,6 +997,7 @@ export default function App() {
   };
 
   const handleTypingActivity = (conversationId: string, isTyping: boolean) => {
+    if (!settingsRef.current.privacy.typingIndicators) return;
     if (!session || !cometChatService.connected) return;
     const targetConv = conversations.find((c) => c.id === conversationId);
     if (!targetConv || !targetConv.isLiveChannel) return;
@@ -890,6 +1097,10 @@ export default function App() {
         status: 'preview',
         remoteConnected: false,
       });
+    }
+    if (target) {
+      const blockId = sanitizeCometId(target.channelId || target.id);
+      blockPeer(blockId, target.peerAlias);
     }
     if (target && session && cometChatService.connected && target.isLiveChannel) {
       const targetId = sanitizeCometId(target.channelId || target.id);
@@ -1354,6 +1565,7 @@ export default function App() {
       }
     }
     setConversations([]);
+    setMessageRequests([]);
     setActiveConversationId(null);
     setVoiceCall({
       active: false,
@@ -1374,6 +1586,122 @@ export default function App() {
     await wipeAndSignOut();
   };
 
+  const handleClearAllFromSettings = () => {
+    resetAllSettings();
+    setShowSettings(false);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    void handleWipeAndExit();
+  };
+
+  const handleUpdateAliasFromSettings = async (newAlias: string) => {
+    await updateAlias(newAlias);
+    if (cometChatService.connected) {
+      await cometChatService.updateAlias(newAlias);
+    }
+  };
+
+  const handleAcceptRequest = (requestId: string) => {
+    const req = messageRequests.find((r) => r.id === requestId);
+    if (!req) return;
+    setMessageRequests((prev) => prev.filter((r) => r.id !== requestId));
+    setShowSettings(false);
+    if (typeof window !== 'undefined' && window.location.pathname === '/settings') {
+      window.history.pushState({}, '', '/');
+    }
+
+    const safeChannel = sanitizeCometId(req.channelId);
+    const createdAt = req.receivedAt || Date.now();
+    const durationMs = getTimerDurationMs(req.timer);
+
+    setConversations((prev) => {
+      if (prev.some((c) => sanitizeCometId(c.channelId || c.id) === safeChannel)) {
+        return prev;
+      }
+      const acceptedConv: Conversation = {
+        id: safeChannel,
+        channelId: safeChannel,
+        isLiveChannel: req.isLiveChannel,
+        kind: 'direct',
+        peerAlias: req.peerAlias,
+        avatarSeed: req.avatarSeed,
+        safetyHash: generateSafetyHash(),
+        safetyNumbers: generateSafetyBlocks(),
+        isVerified: false,
+        isOnline: true,
+        isTyping: false,
+        unreadCount: 0,
+        timer: req.timer,
+        sourceLabel: req.sourceLabel,
+        lastActivityAt: Date.now(),
+        messages: [
+          {
+            id: `sys-req-${createdAt}`,
+            sender: 'system',
+            text: `Accepted request from ${req.peerAlias} · 100% Human`,
+            createdAt: createdAt - 1000,
+            expiresAt: null,
+            reactions: [],
+          },
+          {
+            id: `msg-req-${createdAt}`,
+            sender: 'peer',
+            text: req.previewText,
+            createdAt,
+            expiresAt: durationMs ? Date.now() + durationMs : null,
+            reactions: [],
+          },
+        ],
+        replyScript: [
+          'Glad you accepted! Good to connect directly without any algorithmic noise.',
+          'Whenever you want to wrap up, the disappearing timer handles everything.',
+        ],
+        replyCursor: 0,
+      };
+      return [acceptedConv, ...prev];
+    });
+    setActiveConversationId(safeChannel);
+  };
+
+  const handleDeclineRequest = (requestId: string) => {
+    setMessageRequests((prev) => prev.filter((r) => r.id !== requestId));
+  };
+
+  const handleClearAllRequests = () => {
+    setMessageRequests([]);
+  };
+
+  const handleGetDebugSnapshot = () => ({
+    app: 'Quietline',
+    exportedAt: new Date().toISOString(),
+    sessionPrefix: session ? `${session.sessionCode.slice(0, 8)}...` : null,
+    aliasLength: session?.alias.length ?? 0,
+    relayStatus: {
+      clerkConfigured: config.clerkConfigured,
+      agoraConfigured: config.agoraConfigured,
+      cometChatConfigured: config.cometChatConfigured,
+      cometConnected,
+    },
+    counts: {
+      activeConversations: visibleConversations.length,
+      pendingRequests: messageRequests.length,
+      blockedPeers: settings.conversations.blockedPeers.length,
+    },
+    preferences: {
+      theme: settings.appearance.theme,
+      primaryColor: settings.appearance.primaryColor,
+      voiceCalls: settings.privacy.voiceCalls,
+      appLockEnabled: settings.privacy.appLock,
+      communityMessageRequests: settings.privacy.communityMessageRequests,
+      readReceipts: settings.privacy.readReceipts,
+      typingIndicators: settings.privacy.typingIndicators,
+      linkPreviews: settings.privacy.linkPreviews,
+      autoTrimCommunities: settings.conversations.autoTrimCommunities,
+    },
+    note: 'Sanitized diagnostics only. Zero plaintext messages or private keys included.',
+  });
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
@@ -1381,11 +1709,29 @@ export default function App() {
       if (path === '/privacy') setLegalDoc('privacy');
       else if (path === '/terms') setLegalDoc('terms');
       else if (path === '/safety') setLegalDoc('safety');
-      else setLegalDoc(null);
+      else {
+        setLegalDoc(null);
+        setShowSettings(path === '/settings');
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const handleOpenSettings = () => {
+    setShowSettings(true);
+    setLegalDoc(null);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/settings');
+    }
+  };
+
+  const handleCloseSettings = () => {
+    setShowSettings(false);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/');
+    }
+  };
 
   const handleNavigateLegal = (doc: LegalDocType) => {
     setLegalDoc(doc);
@@ -1397,7 +1743,7 @@ export default function App() {
   const handleCloseLegal = () => {
     setLegalDoc(null);
     if (typeof window !== 'undefined') {
-      window.history.pushState({}, '', '/');
+      window.history.pushState({}, '', showSettings ? '/settings' : '/');
     }
   };
 
@@ -1422,7 +1768,7 @@ export default function App() {
 
   if (!isReady) {
     return (
-      <div className="min-h-screen w-full bg-[#000000] text-[#FFFFFF] flex items-center justify-center">
+      <div className="min-h-screen w-full bg-[var(--ql-bg)] text-[var(--ql-text)] flex items-center justify-center">
         <BrandLogo size="md" pulse />
       </div>
     );
@@ -1441,8 +1787,24 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-full overflow-hidden flex flex-col bg-[#000000] text-[#FFFFFF]">
-      {activeConversation ? (
+    <div className="h-screen w-full overflow-hidden flex flex-col bg-[var(--ql-bg)] text-[var(--ql-text)]">
+      {showSettings ? (
+        <SettingsView
+          session={session}
+          config={config}
+          cometConnected={cometConnected}
+          messageRequests={messageRequests}
+          onClose={handleCloseSettings}
+          onUpdateAlias={handleUpdateAliasFromSettings}
+          onOpenTipModal={() => setShowTipModal(true)}
+          onNavigateLegal={handleNavigateLegal}
+          onAcceptRequest={handleAcceptRequest}
+          onDeclineRequest={handleDeclineRequest}
+          onClearAllRequests={handleClearAllRequests}
+          onClearAllData={handleClearAllFromSettings}
+          onGetDebugSnapshot={handleGetDebugSnapshot}
+        />
+      ) : activeConversation ? (
         <ChatView
           conversation={activeConversation}
           now={now}
@@ -1468,13 +1830,12 @@ export default function App() {
           <MinimalHeader
             session={session}
             searchQuery={searchQuery}
+            pendingRequestsCount={messageRequests.length}
             onSearchChange={setSearchQuery}
-            onOpenWipeModal={() => setShowWipeModal(true)}
-            onOpenTipModal={() => setShowTipModal(true)}
-            onNavigateLegal={handleNavigateLegal}
+            onOpenSettings={handleOpenSettings}
           />
           <UnifiedFeed
-            conversations={conversations}
+            conversations={visibleConversations}
             searchQuery={searchQuery}
             onSelectConversation={handleSelectConversation}
             onOpenNewMessage={() => setShowNewMessageModal(true)}
@@ -1484,6 +1845,14 @@ export default function App() {
             onOpenMoodRooms={() => setShowMoodRoomModal(true)}
           />
         </>
+      )}
+
+      {/* App Lock Screen (4-digit PIN) */}
+      {isAppLocked && (
+        <AppLockScreen
+          onUnlock={unlockApp}
+          onWipeAndReset={handleClearAllFromSettings}
+        />
       )}
 
       {/* Floating Borderless Modals */}

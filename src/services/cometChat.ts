@@ -75,6 +75,47 @@ class CometChatService {
     return this.isLoggedIn && this.sdk !== null;
   }
 
+  public async updateAlias(newAlias: string): Promise<void> {
+    this.currentAlias = newAlias;
+    if (!this.currentUid) return;
+    try {
+      await fetch('/api/cometchat/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Quietline',
+        },
+        body: JSON.stringify({
+          uid: this.currentUid,
+          sessionId: this.currentUid,
+          alias: newAlias,
+        }),
+      });
+    } catch {
+      // Non-blocking
+    }
+  }
+
+  public async markAsRead(targetId: string, isGroup: boolean): Promise<void> {
+    if (!this.sdk || !this.isLoggedIn) return;
+    try {
+      const CometChat = this.sdk;
+      const receiverType = isGroup ? CometChat.RECEIVER_TYPE.GROUP : CometChat.RECEIVER_TYPE.USER;
+      const safeId = sanitizeCometId(targetId);
+      const list = await new CometChat.MessagesRequestBuilder()
+        .setLimit(1)
+        [isGroup ? 'setGUID' : 'setUID'](safeId)
+        .build()
+        .fetchPrevious();
+      const latest = list[list.length - 1];
+      if (latest) {
+        CometChat.markAsRead(latest.getId(), safeId, receiverType, latest.getSender()?.getUid?.());
+      }
+    } catch {
+      // Ignore markAsRead errors
+    }
+  }
+
   public async connect(uid: string, alias: string): Promise<boolean> {
     if (typeof window === 'undefined') {
       return false;

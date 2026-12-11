@@ -121,3 +121,62 @@ export interface MoodRoomOption {
     replies: string[];
   }[];
 }
+
+export type AppThemeId = 'pitch_black' | 'midnight_dark' | 'clean_light';
+
+export type PrimaryColorId =
+  | 'purple_pink'
+  | 'neon_pink'
+  | 'violet'
+  | 'sky_blue'
+  | 'mint_green'
+  | 'amber'
+  | 'coral';
+
+export type NotificationContentMode = 'name_and_content' | 'name_only' | 'none';
+
+export interface BlockedPeerEntry {
+  id: string;
+  alias: string;
+  blockedAt: number;
+}
+
+export interface MessageRequestItem {
+  id: string;
+  channelId: string;
+  peerAlias: string;
+  avatarSeed: string;
+  sourceLabel: string;
+  previewText: string;
+  receivedAt: number;
+  isLiveChannel: boolean;
+  timer: DisappearTimer;
+}
+
+export interface AppSettings {
+  privacy: {
+    voiceCalls: boolean;
+    appLock: boolean;
+    appLockPin: string | null;
+    communityMessageRequests: boolean;
+    readReceipts: boolean;
+    typingIndicators: boolean;
+    linkPreviews: boolean;
+  };
+  notifications: {
+    pushNotifications: boolean;
+    soundEffects: boolean;
+    soundWhenOpen: boolean;
+    contentMode: NotificationContentMode;
+  };
+  conversations: {
+    autoTrimCommunities: boolean;
+    autoplayAudio: boolean;
+    blockedPeers: BlockedPeerEntry[];
+  };
+  appearance: {
+    theme: AppThemeId;
+    primaryColor: PrimaryColorId;
+  };
+}
+

@@ -57,21 +57,21 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
   }, [conversations, searchQuery]);
 
   const renderTypeIcon = (kind: Conversation['kind']) => {
-    if (kind === 'group') return <Users className="w-3.5 h-3.5 text-[#8E8E93] shrink-0" />;
-    if (kind === 'community') return <Globe className="w-3.5 h-3.5 text-[#EC4899] shrink-0" />;
-    return <Lock className="w-3 h-3 text-[#8E8E93] shrink-0" />;
+    if (kind === 'group') return <Users className="w-3.5 h-3.5 text-[var(--ql-muted)] shrink-0" />;
+    if (kind === 'community') return <Globe className="w-3.5 h-3.5 text-[var(--ql-accent)] shrink-0" />;
+    return <Lock className="w-3 h-3 text-[var(--ql-muted)] shrink-0" />;
   };
 
   return (
-    <div className="flex-1 w-full overflow-y-auto bg-[#000000] relative">
+    <div className="flex-1 w-full overflow-y-auto bg-[var(--ql-bg)] relative">
       {/* Spacious Centered Unified List */}
       <div className="max-w-2xl mx-auto px-3 sm:px-6 pt-3 pb-32 space-y-1">
         {filtered.length === 0 ? (
           <div className="py-24 px-6 text-center space-y-3">
-            <p className="text-base font-medium text-[#FFFFFF]">
+            <p className="text-base font-medium text-[var(--ql-text)]">
               {conversations.length === 0 ? 'Zero trace. Clean slate.' : 'No matching conversations'}
             </p>
-            <p className="text-sm text-[#8E8E93] max-w-sm mx-auto leading-relaxed">
+            <p className="text-sm text-[var(--ql-muted)] max-w-sm mx-auto leading-relaxed">
               {conversations.length === 0
                 ? 'Tap + below to start a private chat, group, community, or invite link—100% human-to-human.'
                 : 'Try searching a different alias, group, or community name.'}
@@ -89,7 +89,7 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                 key={conv.id}
                 type="button"
                 onClick={() => onSelectConversation(conv.id)}
-                className="w-full text-left px-4 py-3.5 rounded-2xl border-none outline-none bg-transparent hover:bg-[#0E0E12] active:bg-[#14141A] flex items-center gap-3.5 transition-colors cursor-pointer"
+                className="w-full text-left px-4 py-3.5 rounded-2xl border-none outline-none bg-transparent hover:bg-[var(--ql-elevated)] active:bg-[var(--ql-surface)] flex items-center gap-3.5 transition-colors cursor-pointer"
               >
                 {/* Avatar */}
                 <GeometricAvatar seed={conv.avatarSeed} size={46} />
@@ -98,12 +98,12 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[15px] font-medium text-[#FFFFFF] truncate">
+                      <span className="text-[15px] font-medium text-[var(--ql-text)] truncate">
                         {conv.peerAlias}
                       </span>
                       {renderTypeIcon(conv.kind)}
                     </div>
-                    <span className="text-xs tabular-nums text-[#8E8E93] shrink-0">
+                    <span className="text-xs tabular-nums text-[var(--ql-muted)] shrink-0">
                       {formatShortTime(conv.lastActivityAt)}
                     </span>
                   </div>
@@ -111,7 +111,7 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                   <div className="flex items-center justify-between gap-3">
                     <p
                       className={`text-sm truncate ${
-                        conv.isTyping ? 'text-[#EC4899] font-medium' : 'text-[#8E8E93]'
+                        conv.isTyping ? 'text-[var(--ql-accent)] font-medium' : 'text-[var(--ql-muted)]'
                       }`}
                     >
                       {conv.isTyping
@@ -124,7 +124,11 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                     {conv.unreadCount > 0 && (
                       <span
                         aria-label={`${conv.unreadCount} unread`}
-                        className="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 shadow-[0_0_10px_rgba(236,72,153,0.9)] shrink-0"
+                        style={{
+                          backgroundImage: 'var(--ql-accent-gradient)',
+                          boxShadow: 'var(--ql-accent-glow)',
+                        }}
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
                       />
                     )}
                   </div>
@@ -145,19 +149,19 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
           />
         )}
 
-        {/* Primary Circular + Button with Floating ChatGPT-style Menu */}
+        {/* Primary Circular + Button with Floating Menu */}
         <div className="relative pointer-events-auto z-30">
           {plusMenuOpen && (
-            <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 w-60 rounded-2xl border-none outline-none bg-[#121216] p-2 shadow-[0_16px_48px_rgba(0,0,0,0.85)] space-y-1">
+            <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 w-60 rounded-2xl border-none outline-none bg-[var(--ql-card)] p-2 shadow-[var(--ql-shadow)] space-y-1">
               <button
                 type="button"
                 onClick={() => {
                   setPlusMenuOpen(false);
                   onOpenNewMessage();
                 }}
-                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-sm text-[#FFFFFF] flex items-center gap-3 transition-colors cursor-pointer"
+                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-sm text-[var(--ql-text)] flex items-center gap-3 transition-colors cursor-pointer"
               >
-                <MessageSquarePlus className="w-4 h-4 text-[#EC4899] shrink-0" />
+                <MessageSquarePlus className="w-4 h-4 text-[var(--ql-accent)] shrink-0" />
                 <span>New Message</span>
               </button>
 
@@ -167,9 +171,9 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                   setPlusMenuOpen(false);
                   onOpenCreateGroup();
                 }}
-                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-sm text-[#FFFFFF] flex items-center gap-3 transition-colors cursor-pointer"
+                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-sm text-[var(--ql-text)] flex items-center gap-3 transition-colors cursor-pointer"
               >
-                <Users className="w-4 h-4 text-[#D946EF] shrink-0" />
+                <Users className="w-4 h-4 text-[var(--ql-accent-secondary)] shrink-0" />
                 <span>Create Group</span>
               </button>
 
@@ -179,9 +183,9 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                   setPlusMenuOpen(false);
                   onOpenCreateCommunity();
                 }}
-                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-sm text-[#FFFFFF] flex items-center gap-3 transition-colors cursor-pointer"
+                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-sm text-[var(--ql-text)] flex items-center gap-3 transition-colors cursor-pointer"
               >
-                <Globe className="w-4 h-4 text-[#EC4899] shrink-0" />
+                <Globe className="w-4 h-4 text-[var(--ql-accent)] shrink-0" />
                 <span>Create Community</span>
               </button>
 
@@ -191,9 +195,9 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
                   setPlusMenuOpen(false);
                   onOpenInviteFriends();
                 }}
-                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-sm text-[#FFFFFF] flex items-center gap-3 transition-colors cursor-pointer"
+                className="w-full text-left px-3.5 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-sm text-[var(--ql-text)] flex items-center gap-3 transition-colors cursor-pointer"
               >
-                <Link2 className="w-4 h-4 text-[#D946EF] shrink-0" />
+                <Link2 className="w-4 h-4 text-[var(--ql-accent-secondary)] shrink-0" />
                 <span>Invite Friends</span>
               </button>
             </div>
@@ -203,7 +207,11 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
             type="button"
             onClick={() => setPlusMenuOpen((v) => !v)}
             aria-label="Create new chat, group, community, or invite"
-            className={`w-14 h-14 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 hover:brightness-110 active:scale-95 text-white flex items-center justify-center transition-all cursor-pointer shadow-[0_8px_30px_rgba(236,72,153,0.42)] ${
+            style={{
+              backgroundImage: 'var(--ql-accent-gradient)',
+              boxShadow: 'var(--ql-accent-glow)',
+            }}
+            className={`w-14 h-14 rounded-full border-none outline-none hover:brightness-110 active:scale-95 text-white flex items-center justify-center transition-all cursor-pointer ${
               plusMenuOpen ? 'rotate-45' : ''
             }`}
           >
@@ -218,10 +226,13 @@ export const UnifiedFeed: React.FC<UnifiedFeedProps> = ({
             setPlusMenuOpen(false);
             onOpenMoodRooms();
           }}
-          className="pointer-events-auto z-30 h-14 px-5 rounded-full border-none outline-none bg-[#121216] hover:bg-[#191920] active:scale-[0.98] flex items-center gap-2 transition-all cursor-pointer shadow-[0_8px_28px_rgba(0,0,0,0.8)] whitespace-nowrap"
+          className="pointer-events-auto z-30 h-14 px-5 rounded-full border-none outline-none bg-[var(--ql-card)] hover:bg-[var(--ql-surface-hover)] active:scale-[0.98] flex items-center gap-2 transition-all cursor-pointer shadow-[var(--ql-shadow)] whitespace-nowrap"
         >
-          <Hash className="w-4 h-4 text-[#EC4899] shrink-0" />
-          <span className="text-sm font-medium bg-gradient-to-r from-[#D946EF] to-[#EC4899] bg-clip-text text-transparent">
+          <Hash className="w-4 h-4 text-[var(--ql-accent)] shrink-0" />
+          <span
+            style={{ backgroundImage: 'var(--ql-accent-gradient)' }}
+            className="text-sm font-medium bg-clip-text text-transparent"
+          >
             Mood Rooms
           </span>
         </button>

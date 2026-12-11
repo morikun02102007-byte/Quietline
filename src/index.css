@@ -4,11 +4,35 @@
 @layer base {
   :root {
     font-family: "Roboto", -apple-system, BlinkMacSystemFont, sans-serif;
-    color-scheme: light;
+    color-scheme: dark;
+    --ql-bg: #000000;
+    --ql-elevated: #0E0E12;
+    --ql-card: #121216;
+    --ql-surface: #14141A;
+    --ql-surface-hover: #1B1B24;
+    --ql-text: #FFFFFF;
+    --ql-muted: #8E8E93;
+    --ql-accent: #EC4899;
+    --ql-accent-secondary: #D946EF;
+    --ql-accent-gradient: linear-gradient(90deg, #9333EA 0%, #C026D3 50%, #EC4899 100%);
+    --ql-accent-soft: rgba(236, 72, 153, 0.16);
+    --ql-accent-glow: 0 0 24px rgba(236, 72, 153, 0.34);
+    --ql-danger-surface: #1B1218;
+    --ql-danger-hover: #271622;
+    --ql-shadow: 0 20px 50px rgba(0, 0, 0, 0.88);
   }
 
   html.dark {
     color-scheme: dark;
+  }
+
+  html:not(.dark) {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--ql-bg);
+    color: var(--ql-text);
   }
 
   .font-logo {

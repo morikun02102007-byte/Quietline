@@ -21,6 +21,7 @@ interface AuthSessionContextValue {
   authError: string | null;
   session: SessionIdentity | null;
   enterAsGuest: (alias: string, isAdultConfirmed: boolean) => Promise<SessionIdentity | null>;
+  updateAlias: (newAlias: string) => Promise<void>;
   wipeAndSignOut: () => Promise<void>;
 }
 
@@ -206,11 +207,14 @@ const ClerkAuthBridge: React.FC<{
     return () => window.clearTimeout(timer);
   }, [userLoaded]);
 
+  const [aliasOverride, setAliasOverride] = useState<string | null>(null);
+
   const derivedClerkSession: SessionIdentity | null =
     userLoaded && isSignedIn && user
       ? buildSessionIdentity(
           user.id,
-          (typeof user.unsafeMetadata?.alias === 'string' && user.unsafeMetadata.alias) ||
+          aliasOverride ||
+            (typeof user.unsafeMetadata?.alias === 'string' && user.unsafeMetadata.alias) ||
             user.firstName ||
             'Anon'
         )
@@ -341,6 +345,7 @@ const ClerkAuthBridge: React.FC<{
     }
     writeStoredLocalSession(null);
     setLocalFallbackSession(null);
+    setAliasOverride(null);
     if (isSignedIn) {
       try {
         await clerk.signOut();
@@ -349,6 +354,33 @@ const ClerkAuthBridge: React.FC<{
       }
     }
   }, [clerk, isSignedIn, session?.sessionCode]);
+
+  const updateAlias = useCallback(
+    async (newAlias: string) => {
+      const cleaned = newAlias.trim().slice(0, 24);
+      if (!cleaned) return;
+      setAliasOverride(cleaned);
+      if (localFallbackSession) {
+        const updated = { ...localFallbackSession, alias: cleaned };
+        writeStoredLocalSession(updated);
+        setLocalFallbackSession(updated);
+      }
+      if (isSignedIn && user) {
+        try {
+          await user.update({
+            firstName: cleaned,
+            unsafeMetadata: {
+              ...(user.unsafeMetadata || {}),
+              alias: cleaned,
+            },
+          });
+        } catch {
+          // Non-blocking
+        }
+      }
+    },
+    [isSignedIn, localFallbackSession, user]
+  );
 
   return (
     <AuthSessionContext.Provider
@@ -359,6 +391,7 @@ const ClerkAuthBridge: React.FC<{
         authError,
         session,
         enterAsGuest,
+        updateAlias,
         wipeAndSignOut,
       }}
     >
@@ -438,6 +471,17 @@ const LocalAuthBridge: React.FC<{
     setSession(null);
   }, [session?.sessionCode]);
 
+  const updateAlias = useCallback(async (newAlias: string) => {
+    const cleaned = newAlias.trim().slice(0, 24);
+    if (!cleaned) return;
+    setSession((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, alias: cleaned };
+      writeStoredLocalSession(updated);
+      return updated;
+    });
+  }, []);
+
   return (
     <AuthSessionContext.Provider
       value={{
@@ -447,6 +491,7 @@ const LocalAuthBridge: React.FC<{
         authError,
         session,
         enterAsGuest,
+        updateAlias,
         wipeAndSignOut,
       }}
     >
@@ -529,7 +574,7 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   if (!config.loaded) {
     return (
-      <div className="min-h-screen w-full bg-[#000000] text-[#FFFFFF] flex items-center justify-center">
+      <div className="min-h-screen w-full bg-[var(--ql-bg)] text-[var(--ql-text)] flex items-center justify-center">
         <BrandLogo size="md" pulse />
       </div>
     );

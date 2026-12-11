@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Copy,
+  ExternalLink,
   Flag,
   Flame,
   HeartHandshake,
@@ -19,6 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useSettings } from '../context/SettingsContext';
 import { REACTION_EMOJIS, TIMER_OPTIONS } from '../data/mockHumanData';
 import { analyzeMessageSafety } from '../services/crisisDetector';
 import type {
@@ -66,6 +68,18 @@ function formatRemaining(expiresAt: number, now: number): string {
   return `${h}h ${remM}m`;
 }
 
+function extractSafePreviewUrl(text: string): { url: string; hostname: string } | null {
+  const match = text.match(/https?:\/\/[^\s<>"')]+/i);
+  if (!match) return null;
+  try {
+    const parsed = new URL(match[0]);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return { url: parsed.toString(), hostname: parsed.hostname };
+  } catch {
+    return null;
+  }
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({
   conversation,
   now,
@@ -86,6 +100,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleReaction,
   onDeleteMessage,
 }) => {
+  const { settings } = useSettings();
   const [draft, setDraft] = useState('');
   const [showPeerPopover, setShowPeerPopover] = useState(false);
   const [showGroupMenu, setShowGroupMenu] = useState(false);
@@ -97,9 +112,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
 
+  const showTyping = settings.privacy.typingIndicators && conversation.isTyping;
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [conversation.id, conversation.messages.length, conversation.isTyping]);
+  }, [conversation.id, conversation.messages.length, showTyping]);
 
   useEffect(() => {
     setShowPeerPopover(false);
@@ -138,7 +155,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
-    if (!onTypingActivity) return;
+    if (!onTypingActivity || !settings.privacy.typingIndicators) return;
     if (value.trim().length > 0) {
       onTypingActivity(conversation.id, true);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
@@ -155,7 +172,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const trimmed = draft.trim();
     if (!trimmed) return;
     onSendMessage(conversation.id, trimmed);
-    onTypingActivity?.(conversation.id, false);
+    if (settings.privacy.typingIndicators) {
+      onTypingActivity?.(conversation.id, false);
+    }
     setDraft('');
   };
 
@@ -175,14 +194,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const isDirect = conversation.kind === 'direct';
+  const showVoiceCallButton = isDirect && settings.privacy.voiceCalls;
   const isThisCallActive = voiceCall.active && voiceCall.conversationId === conversation.id;
   const totalMembers = conversation.memberCount ?? conversation.members?.length ?? 1;
   const onlineMembers = conversation.onlineCount ?? Math.min(totalMembers, 1);
 
   return (
-    <div className="h-screen w-full flex flex-col bg-[#000000] text-[#FFFFFF] relative overflow-hidden">
-      {/* Pure Pitch-Black Borderless Header (Always-visible End & Wipe + Report + Controls) */}
-      <header className="w-full px-3 sm:px-6 pt-3.5 pb-2.5 bg-[#000000] z-30 shrink-0">
+    <div className="h-screen w-full flex flex-col bg-[var(--ql-bg)] text-[var(--ql-text)] relative overflow-hidden">
+      {/* Borderless Header (Always-visible End & Wipe + Report + Controls) */}
+      <header className="w-full px-3 sm:px-6 pt-3.5 pb-2.5 bg-[var(--ql-bg)] z-30 shrink-0">
         <div className="max-w-3xl mx-auto h-10 flex items-center justify-between gap-2 relative">
           {/* Left: Back Arrow + Always-Visible End & Wipe Button */}
           <div className="flex items-center gap-1.5 shrink-0 z-10">
@@ -190,7 +210,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               type="button"
               onClick={onBack}
               aria-label="Back to main list"
-              className="w-9 h-9 -ml-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="w-9 h-9 -ml-1 rounded-full border-none outline-none hover:bg-[var(--ql-card)] text-[var(--ql-text)] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -199,7 +219,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               type="button"
               onClick={() => onDeleteChat(conversation.id)}
               title="End & Wipe this session immediately"
-              className="h-8 px-2.5 rounded-full border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-[11px] font-semibold text-[#EC4899] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              className="h-8 px-2.5 rounded-full border-none outline-none bg-[var(--ql-danger-surface)] hover:bg-[var(--ql-danger-hover)] text-[11px] font-semibold text-[var(--ql-accent)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
             >
               <Flame className="w-3 h-3" />
               <span>End &amp; Wipe</span>
@@ -210,30 +230,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {isDirect ? (
             <div className="hidden sm:flex absolute left-1/2 -translate-x-1/2 flex-col items-center justify-center max-w-[44%] pointer-events-none">
               <div className="flex items-center gap-2 max-w-full">
-                <h1 className="text-[15px] font-semibold tracking-tight text-[#FFFFFF] truncate">
+                <h1 className="text-[15px] font-semibold tracking-tight text-[var(--ql-text)] truncate">
                   {conversation.peerAlias}
                 </h1>
                 {conversation.isOnline && (
                   <span
                     aria-label="Online"
-                    className="w-2 h-2 rounded-full bg-[#EC4899] shadow-[0_0_8px_rgba(236,72,153,0.9)] shrink-0"
+                    style={{
+                      backgroundColor: 'var(--ql-accent)',
+                      boxShadow: 'var(--ql-accent-glow)',
+                    }}
+                    className="w-2 h-2 rounded-full shrink-0"
                   />
                 )}
               </div>
-              {conversation.isTyping && (
-                <span className="text-[11px] text-[#EC4899] font-medium leading-none mt-0.5">
+              {showTyping && (
+                <span className="text-[11px] text-[var(--ql-accent)] font-medium leading-none mt-0.5">
                   typing...
                 </span>
               )}
             </div>
           ) : (
             <div className="hidden sm:flex absolute left-1/2 -translate-x-1/2 flex-col items-center justify-center max-w-[46%] pointer-events-none text-center">
-              <h1 className="text-[15px] font-semibold tracking-tight text-[#FFFFFF] truncate max-w-full">
+              <h1 className="text-[15px] font-semibold tracking-tight text-[var(--ql-text)] truncate max-w-full">
                 {conversation.peerAlias}
               </h1>
-              <p className="text-[11px] text-[#8E8E93] tabular-nums truncate max-w-full">
-                {conversation.isTyping ? (
-                  <span className="text-[#EC4899] font-medium">someone is typing...</span>
+              <p className="text-[11px] text-[var(--ql-muted)] tabular-nums truncate max-w-full">
+                {showTyping ? (
+                  <span className="text-[var(--ql-accent)] font-medium">someone is typing...</span>
                 ) : (
                   `${totalMembers} ${totalMembers === 1 ? 'member' : 'members'} • ${onlineMembers} online`
                 )}
@@ -243,11 +267,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Mobile compact center title */}
           <div className="flex sm:hidden flex-col items-center min-w-0 flex-1 px-1 text-center pointer-events-none">
-            <h1 className="text-xs font-semibold text-[#FFFFFF] truncate max-w-full">
+            <h1 className="text-xs font-semibold text-[var(--ql-text)] truncate max-w-full">
               {conversation.peerAlias}
             </h1>
             {!isDirect && (
-              <span className="text-[10px] text-[#8E8E93] tabular-nums truncate">
+              <span className="text-[10px] text-[var(--ql-muted)] tabular-nums truncate">
                 {onlineMembers} online
               </span>
             )}
@@ -261,26 +285,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onClick={() => onOpenReportModal(conversation.id)}
                 title="Report abuse"
                 aria-label="Report abuse"
-                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#121216] text-[#8E8E93] hover:text-[#EC4899] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[var(--ql-card)] text-[var(--ql-muted)] hover:text-[var(--ql-accent)] flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
                 <Flag className="w-4 h-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => (isThisCallActive ? onEndCall() : onStartVoiceCall(conversation))}
-                title={isThisCallActive ? 'End voice call' : 'Anonymous voice call'}
-                aria-label={isThisCallActive ? 'End voice call' : 'Anonymous voice call'}
-                className={`w-9 h-9 rounded-full border-none outline-none flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                  isThisCallActive
-                    ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white shadow-[0_0_18px_rgba(236,72,153,0.6)]'
-                    : 'bg-transparent hover:bg-[#121216] text-[#FFFFFF] hover:text-[#EC4899] hover:shadow-[0_0_16px_rgba(236,72,153,0.4)]'
-                }`}
-              >
-                <Phone className="w-4 h-4" />
-              </button>
+              {showVoiceCallButton && (
+                <button
+                  type="button"
+                  onClick={() => (isThisCallActive ? onEndCall() : onStartVoiceCall(conversation))}
+                  title={isThisCallActive ? 'End voice call' : 'Anonymous voice call'}
+                  aria-label={isThisCallActive ? 'End voice call' : 'Anonymous voice call'}
+                  style={
+                    isThisCallActive
+                      ? {
+                          backgroundImage: 'var(--ql-accent-gradient)',
+                          boxShadow: 'var(--ql-accent-glow)',
+                        }
+                      : undefined
+                  }
+                  className={`w-9 h-9 rounded-full border-none outline-none flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                    isThisCallActive
+                      ? 'text-white'
+                      : 'bg-transparent hover:bg-[var(--ql-card)] text-[var(--ql-text)] hover:text-[var(--ql-accent)]'
+                  }`}
+                >
+                  <Phone className="w-4 h-4" />
+                </button>
+              )}
 
-              {/* Contact Circular Avatar + #121216 Popover */}
+              {/* Contact Circular Avatar + Popover */}
               <div className="relative">
                 <button
                   type="button"
@@ -297,16 +331,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       className="fixed inset-0 z-30"
                       onClick={() => setShowPeerPopover(false)}
                     />
-                    <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[#121216] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-40 space-y-4">
+                    <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[var(--ql-card)] p-4 shadow-[var(--ql-shadow)] z-40 space-y-4">
                       {/* Session Details */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <GeometricAvatar seed={conversation.avatarSeed} size={38} />
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold text-[#FFFFFF] truncate">
+                            <p className="text-sm font-semibold text-[var(--ql-text)] truncate">
                               {conversation.peerAlias}
                             </p>
-                            <p className="text-[11px] text-[#8E8E93] truncate">
+                            <p className="text-[11px] text-[var(--ql-muted)] truncate">
                               {conversation.sourceLabel}
                             </p>
                           </div>
@@ -318,11 +352,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             onOpenSafetyModal();
                           }}
                           title="Verify Safety Hash"
-                          className="px-2.5 py-1 rounded-full border-none outline-none bg-[#1A1A22] hover:bg-[#22222C] text-[10px] font-mono-tabular text-[#8E8E93] hover:text-[#EC4899] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                          className="px-2.5 py-1 rounded-full border-none outline-none bg-[var(--ql-surface)] hover:bg-[var(--ql-surface-hover)] text-[10px] font-mono-tabular text-[var(--ql-muted)] hover:text-[var(--ql-accent)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
                         >
                           <ShieldCheck
                             className={`w-3 h-3 ${
-                              conversation.isVerified ? 'text-[#EC4899]' : 'text-[#8E8E93]'
+                              conversation.isVerified ? 'text-[var(--ql-accent)]' : 'text-[var(--ql-muted)]'
                             }`}
                           />
                           <span>{conversation.safetyHash}</span>
@@ -331,20 +365,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                       {/* Disappearing Message Timer Selector */}
                       <div className="space-y-2">
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#8E8E93]">
-                          <Clock className="w-3 h-3 text-[#D946EF]" />
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--ql-muted)]">
+                          <Clock className="w-3 h-3 text-[var(--ql-accent-secondary)]" />
                           <span>Disappearing Messages</span>
                         </div>
-                        <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[#0A0A0D]">
+                        <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[var(--ql-surface)]">
                           {TIMER_OPTIONS.map((opt) => (
                             <button
                               key={opt.value}
                               type="button"
                               onClick={() => onChangeTimer(conversation.id, opt.value)}
+                              style={
+                                conversation.timer === opt.value
+                                  ? { backgroundImage: 'var(--ql-accent-gradient)' }
+                                  : undefined
+                              }
                               className={`min-h-[30px] px-1.5 rounded-full border-none outline-none text-[11px] font-medium transition-all cursor-pointer ${
                                 conversation.timer === opt.value
-                                  ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white'
-                                  : 'text-[#8E8E93] hover:text-[#FFFFFF]'
+                                  ? 'text-white'
+                                  : 'text-[var(--ql-muted)] hover:text-[var(--ql-text)]'
                               }`}
                             >
                               {opt.shortLabel}
@@ -360,7 +399,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             setShowPeerPopover(false);
                             onBlockBothSides(conversation.id);
                           }}
-                          className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                          className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[var(--ql-danger-surface)] hover:bg-[var(--ql-danger-hover)] text-xs font-semibold text-[var(--ql-accent)] flex items-center justify-center gap-2 transition-colors cursor-pointer"
                         >
                           <Ban className="w-3.5 h-3.5" />
                           <span>Block &amp; Close Both Sides</span>
@@ -372,9 +411,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             setShowPeerPopover(false);
                             onOpenReportModal(conversation.id);
                           }}
-                          className="w-full min-h-[36px] px-3 py-2 rounded-xl border-none outline-none bg-[#1A1A22] hover:bg-[#22222C] text-xs font-medium text-[#FFFFFF] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                          className="w-full min-h-[36px] px-3 py-2 rounded-xl border-none outline-none bg-[var(--ql-surface)] hover:bg-[var(--ql-surface-hover)] text-xs font-medium text-[var(--ql-text)] flex items-center justify-center gap-2 transition-colors cursor-pointer"
                         >
-                          <Flag className="w-3.5 h-3.5 text-[#D946EF]" />
+                          <Flag className="w-3.5 h-3.5 text-[var(--ql-accent-secondary)]" />
                           <span>Report Conversation</span>
                         </button>
                       </div>
@@ -390,7 +429,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onClick={() => onOpenReportModal(conversation.id)}
                 title="Report abuse"
                 aria-label="Report abuse"
-                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[#121216] text-[#8E8E93] hover:text-[#EC4899] flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-full border-none outline-none hover:bg-[var(--ql-card)] text-[var(--ql-muted)] hover:text-[var(--ql-accent)] flex items-center justify-center transition-colors cursor-pointer"
               >
                 <Flag className="w-4 h-4" />
               </button>
@@ -400,7 +439,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   onClick={() => setShowGroupMenu((v) => !v)}
                   aria-label="Open group or community options"
-                  className="w-9 h-9 -mr-1 rounded-full border-none outline-none hover:bg-[#121216] text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-9 h-9 -mr-1 rounded-full border-none outline-none hover:bg-[var(--ql-card)] text-[var(--ql-text)] flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <MoreVertical className="w-5 h-5" />
                 </button>
@@ -411,22 +450,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       className="fixed inset-0 z-30"
                       onClick={() => setShowGroupMenu(false)}
                     />
-                    <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[#121216] p-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-40 space-y-3">
+                    <div className="absolute right-0 top-12 w-72 rounded-2xl border-none outline-none bg-[var(--ql-card)] p-3.5 shadow-[var(--ql-shadow)] z-40 space-y-3">
                       <div className="space-y-2 px-1">
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#8E8E93]">
-                          <Clock className="w-3 h-3 text-[#D946EF]" />
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--ql-muted)]">
+                          <Clock className="w-3 h-3 text-[var(--ql-accent-secondary)]" />
                           <span>Disappearing Timer</span>
                         </div>
-                        <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[#0A0A0D]">
+                        <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-[var(--ql-surface)]">
                           {TIMER_OPTIONS.map((opt) => (
                             <button
                               key={opt.value}
                               type="button"
                               onClick={() => onChangeTimer(conversation.id, opt.value)}
+                              style={
+                                conversation.timer === opt.value
+                                  ? { backgroundImage: 'var(--ql-accent-gradient)' }
+                                  : undefined
+                              }
                               className={`min-h-[30px] px-1.5 rounded-full border-none outline-none text-[11px] font-medium transition-all cursor-pointer ${
                                 conversation.timer === opt.value
-                                  ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white'
-                                  : 'text-[#8E8E93] hover:text-[#FFFFFF]'
+                                  ? 'text-white'
+                                  : 'text-[var(--ql-muted)] hover:text-[var(--ql-text)]'
                               }`}
                             >
                               {opt.shortLabel}
@@ -438,13 +482,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <button
                         type="button"
                         onClick={handleCopyGroupInvite}
-                        className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium text-[#FFFFFF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-xs font-medium text-[var(--ql-text)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                       >
                         <span className="inline-flex items-center gap-2.5">
                           {copiedInvite ? (
-                            <Check className="w-4 h-4 text-[#EC4899]" />
+                            <Check className="w-4 h-4 text-[var(--ql-accent)]" />
                           ) : (
-                            <Copy className="w-4 h-4 text-[#D946EF]" />
+                            <Copy className="w-4 h-4 text-[var(--ql-accent-secondary)]" />
                           )}
                           <span>{copiedInvite ? 'Invite Link Copied' : 'Copy Invite Link'}</span>
                         </span>
@@ -454,19 +498,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowMembersList((v) => !v)}
-                          className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[#1A1A22] text-xs font-medium text-[#FFFFFF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          className="w-full px-3 py-2.5 rounded-xl border-none outline-none hover:bg-[var(--ql-surface-hover)] text-xs font-medium text-[var(--ql-text)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
                           <span className="inline-flex items-center gap-2.5">
-                            <Users className="w-4 h-4 text-[#EC4899]" />
+                            <Users className="w-4 h-4 text-[var(--ql-accent)]" />
                             <span>Member List</span>
                           </span>
-                          <span className="text-[11px] tabular-nums text-[#8E8E93]">
+                          <span className="text-[11px] tabular-nums text-[var(--ql-muted)]">
                             {totalMembers}
                           </span>
                         </button>
 
                         {showMembersList && (
-                          <div className="px-2 py-1.5 rounded-xl bg-[#0A0A0D] space-y-1.5 max-h-36 overflow-y-auto">
+                          <div className="px-2 py-1.5 rounded-xl bg-[var(--ql-surface)] space-y-1.5 max-h-36 overflow-y-auto">
                             {(conversation.members ?? ['You']).map((member) => (
                               <div
                                 key={member}
@@ -474,9 +518,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <GeometricAvatar seed={member} size={22} />
-                                  <span className="text-[#FFFFFF] truncate">{member}</span>
+                                  <span className="text-[var(--ql-text)] truncate">{member}</span>
                                 </div>
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] shrink-0" />
+                                <span
+                                  style={{ backgroundColor: 'var(--ql-accent)' }}
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                />
                               </div>
                             ))}
                           </div>
@@ -489,7 +536,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           setShowGroupMenu(false);
                           onDeleteChat(conversation.id);
                         }}
-                        className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[#1B1218] hover:bg-[#271622] text-xs font-semibold text-[#EC4899] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="w-full min-h-[38px] px-3 py-2 rounded-xl border-none outline-none bg-[var(--ql-danger-surface)] hover:bg-[var(--ql-danger-hover)] text-xs font-semibold text-[var(--ql-accent)] flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                         <span>
@@ -516,12 +563,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Distraction-Free Centered Message Stream */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 pb-44">
         <div className="max-w-3xl mx-auto space-y-3">
-          <p className="text-center text-[11px] text-[#8E8E93] pb-3">
+          <p className="text-center text-[11px] text-[var(--ql-muted)] pb-3">
             100% Human · Text-first MVP · Do not share personal info
           </p>
 
           {conversation.messages.length === 0 ? (
-            <div className="py-20 text-center text-xs text-[#8E8E93]">
+            <div className="py-20 text-center text-xs text-[var(--ql-muted)]">
               All timed messages have vanished.
             </div>
           ) : (
@@ -529,7 +576,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               if (msg.sender === 'system') {
                 return (
                   <div key={msg.id} className="flex justify-center py-1.5">
-                    <span className="text-[11px] text-[#8E8E93] text-center px-3">
+                    <span className="text-[11px] text-[var(--ql-muted)] text-center px-3">
                       {msg.text}
                     </span>
                   </div>
@@ -538,6 +585,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               const isMe = msg.sender === 'me';
               const remaining = msg.expiresAt ? formatRemaining(msg.expiresAt, now) : null;
+              const linkPreview = settings.privacy.linkPreviews
+                ? extractSafePreviewUrl(msg.text)
+                : null;
 
               return (
                 <div
@@ -545,7 +595,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                 >
                   {!isMe && msg.senderLabel && (
-                    <span className="text-[11px] text-[#8E8E93] ml-3 mb-1">
+                    <span className="text-[11px] text-[var(--ql-muted)] ml-3 mb-1">
                       {msg.senderLabel}
                     </span>
                   )}
@@ -557,10 +607,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   >
                     {/* Floating Pill Bubble (Text-First MVP) */}
                     <div
+                      style={isMe ? { backgroundImage: 'var(--ql-accent-gradient)' } : undefined}
                       className={`rounded-3xl px-4 py-2.5 space-y-1.5 ${
                         isMe
-                          ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white rounded-br-md'
-                          : 'bg-[#121216] text-[#FFFFFF] rounded-bl-md'
+                          ? 'text-white rounded-br-md'
+                          : 'bg-[var(--ql-card)] text-[var(--ql-text)] rounded-bl-md'
                       }`}
                     >
                       {msg.text && (
@@ -569,9 +620,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </p>
                       )}
 
+                      {linkPreview && (
+                        <a
+                          href={linkPreview.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`mt-1 px-3 py-2 rounded-2xl flex items-center justify-between gap-2 text-xs transition-opacity hover:opacity-90 ${
+                            isMe
+                              ? 'bg-black/20 text-white'
+                              : 'bg-[var(--ql-surface)] text-[var(--ql-text)]'
+                          }`}
+                        >
+                          <span className="truncate font-medium">{linkPreview.hostname}</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        </a>
+                      )}
+
                       <div
                         className={`flex items-center justify-end gap-2 text-[10px] tabular-nums ${
-                          isMe ? 'text-white/80' : 'text-[#8E8E93]'
+                          isMe ? 'text-white/80' : 'text-[var(--ql-muted)]'
                         }`}
                       >
                         {remaining && (
@@ -598,7 +665,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           setOpenReactionMessageId((prev) => (prev === msg.id ? null : msg.id))
                         }
                         aria-label="React to message"
-                        className="p-1.5 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] hover:bg-[#121216] cursor-pointer"
+                        className="p-1.5 rounded-full border-none outline-none text-[var(--ql-muted)] hover:text-[var(--ql-text)] hover:bg-[var(--ql-card)] cursor-pointer"
                       >
                         <SmilePlus className="w-3.5 h-3.5" />
                       </button>
@@ -606,14 +673,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         type="button"
                         onClick={() => onDeleteMessage(conversation.id, msg.id)}
                         aria-label="Delete message"
-                        className="p-1.5 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#EC4899] hover:bg-[#121216] cursor-pointer"
+                        className="p-1.5 rounded-full border-none outline-none text-[var(--ql-muted)] hover:text-[var(--ql-accent)] hover:bg-[var(--ql-card)] cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
 
                       {openReactionMessageId === msg.id && (
                         <div
-                          className={`absolute bottom-full mb-1.5 z-30 flex items-center gap-1 px-2 py-1 rounded-full border-none outline-none bg-[#121216] shadow-2xl ${
+                          className={`absolute bottom-full mb-1.5 z-30 flex items-center gap-1 px-2 py-1 rounded-full border-none outline-none bg-[var(--ql-card)] shadow-[var(--ql-shadow)] ${
                             isMe ? 'right-0' : 'left-0'
                           }`}
                         >
@@ -625,7 +692,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 onToggleReaction(conversation.id, msg.id, emoji);
                                 setOpenReactionMessageId(null);
                               }}
-                              className="w-7 h-7 rounded-full border-none outline-none hover:bg-[#1A1A22] flex items-center justify-center text-sm cursor-pointer"
+                              className="w-7 h-7 rounded-full border-none outline-none hover:bg-[var(--ql-surface-hover)] flex items-center justify-center text-sm cursor-pointer"
                             >
                               {emoji}
                             </button>
@@ -643,10 +710,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           key={r.emoji}
                           type="button"
                           onClick={() => onToggleReaction(conversation.id, msg.id, r.emoji)}
+                          style={
+                            r.reactedByMe ? { background: 'var(--ql-accent-soft)' } : undefined
+                          }
                           className={`px-2 py-0.5 rounded-full border-none outline-none text-[11px] flex items-center gap-1 transition-colors cursor-pointer ${
                             r.reactedByMe
-                              ? 'bg-gradient-to-r from-purple-600/30 via-fuchsia-600/30 to-pink-500/30 text-[#EC4899]'
-                              : 'bg-[#121216] text-[#8E8E93]'
+                              ? 'text-[var(--ql-accent)]'
+                              : 'bg-[var(--ql-card)] text-[var(--ql-muted)]'
                           }`}
                         >
                           <span>{r.emoji}</span>
@@ -661,17 +731,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {/* Typing Indicator */}
-          {conversation.isTyping && (
+          {showTyping && (
             <div className="flex items-start">
-              <div className="px-4 py-3 rounded-3xl rounded-bl-md bg-[#121216] flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] animate-bounce" />
+              <div className="px-4 py-3 rounded-3xl rounded-bl-md bg-[var(--ql-card)] flex items-center gap-1.5">
                 <span
-                  className="w-1.5 h-1.5 rounded-full bg-[#D946EF] animate-bounce"
-                  style={{ animationDelay: '150ms' }}
+                  style={{ backgroundColor: 'var(--ql-accent)' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
                 />
                 <span
-                  className="w-1.5 h-1.5 rounded-full bg-[#EC4899] animate-bounce"
-                  style={{ animationDelay: '300ms' }}
+                  style={{ backgroundColor: 'var(--ql-accent-secondary)', animationDelay: '150ms' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
+                />
+                <span
+                  style={{ backgroundColor: 'var(--ql-accent)', animationDelay: '300ms' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
                 />
               </div>
             </div>
@@ -682,19 +755,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Floating Bottom Area: On-Device Crisis / Caution Cards + Text-First Input Bar */}
-      <div className="fixed bottom-0 left-0 right-0 px-4 pb-5 pt-6 bg-gradient-to-t from-[#000000] via-[#000000]/95 to-transparent pointer-events-none z-20">
+      <div className="fixed bottom-0 left-0 right-0 px-4 pb-5 pt-6 pointer-events-none z-20">
         <div className="max-w-3xl mx-auto pointer-events-auto space-y-2.5">
           {/* Strictly Client-Side Crisis Detection Prompt Card */}
           {showCrisisPrompt && (
-            <div className="p-4 rounded-2xl bg-[#0E0E12] shadow-[0_12px_36px_rgba(0,0,0,0.85)] space-y-3">
+            <div className="p-4 rounded-2xl bg-[var(--ql-elevated)] shadow-[var(--ql-shadow)] space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <HeartHandshake className="w-4 h-4 text-[#EC4899] shrink-0 mt-0.5" />
+                  <HeartHandshake className="w-4 h-4 text-[var(--ql-accent)] shrink-0 mt-0.5" />
                   <div className="space-y-1">
-                    <p className="text-xs font-medium text-[#FFFFFF] leading-relaxed">
+                    <p className="text-xs font-medium text-[var(--ql-text)] leading-relaxed">
                       What you just shared sounds very heavy. Are you in immediate danger right now?
                     </p>
-                    <p className="text-[11px] text-[#8E8E93]">
+                    <p className="text-[11px] text-[var(--ql-muted)]">
                       On-device check only · Nothing is sent to any server or AI log.
                     </p>
                   </div>
@@ -705,7 +778,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setDismissedCrisisConv((prev) => ({ ...prev, [conversation.id]: true }))
                   }
                   aria-label="Dismiss crisis notice"
-                  className="p-1 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] cursor-pointer"
+                  className="p-1 rounded-full border-none outline-none text-[var(--ql-muted)] hover:text-[var(--ql-text)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -717,14 +790,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setDismissedCrisisConv((prev) => ({ ...prev, [conversation.id]: true }));
                     onOpenCrisisFlow('grounding');
                   }}
-                  className="min-h-[34px] px-4 rounded-full border-none outline-none bg-[#1A1A22] hover:bg-[#24242F] text-xs font-medium text-[#FFFFFF] cursor-pointer"
+                  className="min-h-[34px] px-4 rounded-full border-none outline-none bg-[var(--ql-surface)] hover:bg-[var(--ql-surface-hover)] text-xs font-medium text-[var(--ql-text)] cursor-pointer"
                 >
                   I am safe
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenCrisisFlow('danger')}
-                  className="min-h-[34px] px-4 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 text-white text-xs font-semibold cursor-pointer"
+                  style={{ backgroundImage: 'var(--ql-accent-gradient)' }}
+                  className="min-h-[34px] px-4 rounded-full border-none outline-none text-white text-xs font-semibold cursor-pointer"
                 >
                   I may be in danger
                 </button>
@@ -734,9 +808,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Non-blocking Client-Side Scam / PII Caution Nudge */}
           {showCautionBanner && cautionHint && (
-            <div className="px-3.5 py-2.5 rounded-2xl bg-[#121216] flex items-center justify-between gap-2 text-[11px] text-[#8E8E93]">
+            <div className="px-3.5 py-2.5 rounded-2xl bg-[var(--ql-card)] flex items-center justify-between gap-2 text-[11px] text-[var(--ql-muted)] shadow-[var(--ql-shadow)]">
               <div className="flex items-center gap-2 min-w-0">
-                <ShieldAlert className="w-3.5 h-3.5 text-[#D946EF] shrink-0" />
+                <ShieldAlert className="w-3.5 h-3.5 text-[var(--ql-accent-secondary)] shrink-0" />
                 <span className="truncate sm:whitespace-normal">{cautionHint}</span>
               </div>
               <button
@@ -745,7 +819,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setDismissedScamConv((prev) => ({ ...prev, [conversation.id]: true }))
                 }
                 aria-label="Dismiss caution"
-                className="p-1 rounded-full border-none outline-none text-[#8E8E93] hover:text-[#FFFFFF] cursor-pointer shrink-0"
+                className="p-1 rounded-full border-none outline-none text-[var(--ql-muted)] hover:text-[var(--ql-text)] cursor-pointer shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -755,7 +829,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Text-First MVP Input Pill (Zero image/file/video uploads) */}
           <form
             onSubmit={handleSend}
-            className="flex items-end gap-2 bg-[#121216] rounded-[28px] pl-4 pr-2.5 py-2 relative shadow-[0_12px_40px_rgba(0,0,0,0.75)]"
+            className="flex items-end gap-2 bg-[var(--ql-card)] rounded-[28px] pl-4 pr-2.5 py-2 relative shadow-[var(--ql-shadow)]"
           >
             <textarea
               rows={1}
@@ -763,14 +837,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onChange={(e) => handleDraftChange(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={`Message ${conversation.peerAlias} (text-only MVP)...`}
-              className="flex-1 min-h-[36px] max-h-32 py-1.5 px-1 bg-transparent border-none outline-none text-sm text-[#FFFFFF] placeholder:text-[#8E8E93] resize-none"
+              className="flex-1 min-h-[36px] max-h-32 py-1.5 px-1 bg-transparent border-none outline-none text-sm text-[var(--ql-text)] placeholder:text-[var(--ql-muted)] resize-none"
             />
 
             <button
               type="submit"
               disabled={!draft.trim()}
               aria-label="Send message"
-              className="w-9 h-9 rounded-full border-none outline-none bg-gradient-to-r from-purple-600 via-fuchsia-600 to-pink-500 hover:brightness-110 disabled:opacity-30 disabled:pointer-events-none text-white flex items-center justify-center transition-all cursor-pointer shrink-0 shadow-[0_0_16px_rgba(236,72,153,0.3)]"
+              style={{
+                backgroundImage: 'var(--ql-accent-gradient)',
+                boxShadow: 'var(--ql-accent-glow)',
+              }}
+              className="w-9 h-9 rounded-full border-none outline-none hover:brightness-110 disabled:opacity-30 disabled:pointer-events-none text-white flex items-center justify-center transition-all cursor-pointer shrink-0"
             >
               <ArrowUp className="w-4 h-4" strokeWidth={2.4} />
             </button>

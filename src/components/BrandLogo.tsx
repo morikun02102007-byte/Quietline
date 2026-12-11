@@ -12,15 +12,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 'sm', pulse = false
   return (
     <span className="inline-flex items-baseline gap-1 select-none">
       <span
-        className={`font-logo ${textSize} font-bold uppercase tracking-[-0.075em] leading-none text-[#FFFFFF] whitespace-nowrap`}
+        className={`font-logo ${textSize} font-bold uppercase tracking-[-0.075em] leading-none text-[var(--ql-text)] whitespace-nowrap`}
       >
         QUIETLINE
       </span>
       <span
         aria-hidden="true"
-        className={`${dotSize} rounded-full bg-gradient-to-r from-purple-500 via-fuchsia-500 to-pink-500 shadow-[0_0_10px_rgba(236,72,153,0.9)] ${
-          pulse ? 'animate-pulse' : ''
-        }`}
+        style={{ backgroundImage: 'var(--ql-accent-gradient)', boxShadow: 'var(--ql-accent-glow)' }}
+        className={`${dotSize} rounded-full ${pulse ? 'animate-pulse' : ''}`}
       />
     </span>
   );
